@@ -13,9 +13,8 @@ package enum JunkKind: String, CaseIterable, Sendable {
 
     package var days: Int {
         switch self {
-        case .temporary: 7
         case .partial: 14
-        case .caches, .packages, .derived, .logs: 0
+        case .temporary, .caches, .packages, .derived, .logs: 0
         case .downloads: 90
         default: 30
         }
@@ -36,21 +35,25 @@ package enum JunkKind: String, CaseIterable, Sendable {
 
     package var detail: String {
         switch self {
-        case .caches: "Автовыбор от 7 дней • закройте приложения"
+        case .temporary: "До 7 дней — только ручной выбор"
+        case .caches: "Веб-кэши любого возраста • остальные от 7 дней"
         case .packages: "Пакеты придётся скачать заново"
-        case .derived: "Автовыбор от 7 дней • потребуется пересборка"
+        case .derived: "Кэши и файлы сборки любого возраста"
         case .logs: "Автовыбор от 14 дней"
         default: "От \(days) дн."
         }
     }
 
-    func risk(modified: Int, now: Date) -> Risk {
+    func risk(at url: URL, modified: Int, now: Date) -> Risk {
+        let age = Int(now.timeIntervalSince1970) - modified
+        guard modified > 0, age >= 0 else { return .review }
         switch self {
-        case .temporary, .reports: .disposable
-        case .caches, .derived:
-            modified > 0 && modified <= Int(now.timeIntervalSince1970) - 7 * 86_400 ? .cache : .review
-        case .logs where modified <= Int(now.timeIntervalSince1970) - 14 * 86_400: .disposable
-        default: .review
+        case .reports: return .disposable
+        case .temporary where age >= 7 * 86_400: return .disposable
+        case .logs where age >= 14 * 86_400: return .disposable
+        case .caches: return CachePolicy.application(url, old: age >= 7 * 86_400)
+        case .derived: return CachePolicy.derivedData(url, old: age >= 7 * 86_400)
+        default: return .review
         }
     }
 }
@@ -108,6 +111,19 @@ package struct JunkFinder: Sendable {
                 if let group = kind(url, isFolder) {
                     if let item = try candidate(url: url, kind: group, now: now, open: open),
                        case .trash(_, let id) = item.operation, seen.insert(id).inserted {
+                        if group == .caches, item.blockedReason == nil {
+                            let parts = CachePolicy.webCaches(in: url)
+                            if !parts.isEmpty {
+                                for part in parts {
+                                    try Task.checkCancellation()
+                                    if let cache = try candidate(url: part, kind: .caches, now: now, open: open, webRoot: url),
+                                       case .trash(_, let partID) = cache.operation, seen.insert(partID).inserted {
+                                        result.items.append(cache)
+                                    }
+                                }
+                                continue
+                            }
+                        }
                         result.items.append(item)
                     }
                 } else if depth > 1, isFolder, !name.hasPrefix("."),
@@ -216,17 +232,28 @@ package struct JunkFinder: Sendable {
     }
 
     func revalidate(_ item: Candidate, now: Date = Date(), open: OpenFiles? = nil) throws {
-        guard let kind = item.junk, let url = item.url,
-              kind != .projects || Self.isProjectOutput(url),
-              let current = try candidate(url: url, kind: kind, now: now, open: open ?? OpenFiles()),
-              current.blockedReason == nil, item.operation == current.operation,
+        let files = try open ?? OpenFiles()
+        let changed = HarborError("Объект изменился или используется. Обновите результаты.")
+        guard let kind = item.junk, let url = item.url else { throw changed }
+        if let root = item.webCacheRoot {
+            // A sibling cache may already have been moved in this batch. Recheck the
+            // profile for open files, not for the presence of that sibling.
+            guard let profile = try candidate(url: root, kind: .caches, now: now, open: files),
+                  profile.blockedReason == nil else { throw changed }
+        }
+        let cache = kind == .packages ? Inventory.packageCaches.first { home.appending(path: $0.path).path == url.path } : nil
+        guard kind != .projects || Self.isProjectOutput(url),
+              let current = try candidate(url: url, kind: kind, now: now, open: files,
+                                          webRoot: item.webCacheRoot, packageCache: cache),
+              current.blockedReason == nil, !item.safeForJunkSelection || current.safeForJunkSelection,
+              item.operation == current.operation,
               item.bytes == current.bytes, item.activity == current.activity else {
-            throw HarborError("Объект изменился или используется. Обновите результаты.")
+            throw changed
         }
     }
 
     private func candidate(url: URL, kind: JunkKind, now: Date, open: OpenFiles,
-                           packageCache: (path: String, title: String, risk: Risk)? = nil) throws -> Candidate? {
+                           webRoot: URL? = nil, packageCache: (path: String, title: String, risk: Risk)? = nil) throws -> Candidate? {
         var info = stat()
         let cutoff = kind.days == 0 ? Int.max : Int(now.timeIntervalSince1970) - kind.days * 86_400
         guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
@@ -245,12 +272,21 @@ package struct JunkFinder: Sendable {
             guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
             bytes = info.st_blocks * 512
         }
-        guard bytes > 0, !busy || kind.days == 0 else { return nil }
-        let risk = packageCache?.risk == .cache ? Risk.cache : kind.risk(modified: modified, now: now)
-        return Candidate(title: packageCache?.title ?? url.lastPathComponent,
+        guard bytes > 0, !busy || (kind.days == 0 && kind != .temporary) else { return nil }
+        let risk: Risk
+        let title: String
+        if let webRoot {
+            guard url.path.hasPrefix(webRoot.path + "/") else { return nil }
+            title = webRoot.lastPathComponent + " · " + url.lastPathComponent
+            risk = .cache
+        } else {
+            title = packageCache?.title ?? url.lastPathComponent
+            risk = packageCache?.risk == .cache ? .cache : kind.risk(at: url, modified: modified, now: now)
+        }
+        return Candidate(title: title,
                          subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
                          icon: kind.symbol, bytes: bytes, risk: risk,
-                         operation: .trash(url, id), junk: kind,
+                         operation: .trash(url, id), junk: kind, webCacheRoot: webRoot,
                          activity: .modified(modified), blockedReason: busy ? "Используется" : nil)
     }
 }

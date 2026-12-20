@@ -15,16 +15,20 @@ private extension Sandbox {
     let box = try Sandbox()
     let old = try box.file("tmp/session.tmp")
     try age(old, days: 10)
-    try box.file("tmp/recent.tmp")
+    let recent = try box.file("tmp/recent.tmp")
     let other = try box.file("tmp/document.pdf")
     try age(other, days: 100)
     let link = box.home.appending(path: "tmp/linked.tmp")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
     let items = try box.junk.find(downloads: false, project: nil).items
-    #expect(items.map(\.id) == [old.path])
-    let item = try #require(items.first)
+    #expect(Set(items.map(\.id)) == [old.path, recent.path])
+    #expect(items.filter(\.safeForJunkSelection).map(\.id) == [old.path])
+    let fresh = try #require(items.first { $0.id == recent.path })
+    #expect(fresh.risk == .review)
+    try box.junk.revalidate(fresh)
+    let item = try #require(items.first { $0.id == old.path })
     let handle = try FileHandle(forReadingFrom: old)
-    #expect(try box.junk.find(downloads: false, project: nil).items.isEmpty)
+    #expect(try box.junk.find(downloads: false, project: nil).items.map(\.id) == [recent.path])
     #expect(throws: HarborError.self) { try box.junk.revalidate(item) }
     try handle.close()
     try age(old, days: 1)
@@ -154,4 +158,66 @@ private extension Sandbox {
     let items = try box.junk.find(downloads: true, project: nil).items
     #expect(items.count == 8)
     #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) == ["Old", "Demo", "Python · pip", "old.log"])
+}
+
+@Test func freshWebCachesAreSeparateFromProfileAndRecheckedTogether() throws {
+    let box = try Sandbox()
+    let base = "Library/Caches/Example/Browser/"
+    let cookie = try box.file(base + "Cookies")
+    try box.file(base + "IndexedDB/records")
+    try box.file(base + "Cache/Cache_Data/file")
+    try box.file(base + "Code Cache/js/script")
+    let items = try box.junk.find(downloads: false, project: nil).items
+    #expect(Set(items.map(\.title)) == ["Example · Cache", "Example · Code Cache"])
+    #expect(items.allSatisfy { $0.safeForJunkSelection })
+    let http = try #require(items.first { $0.url?.lastPathComponent == "Cache" })
+    let code = try #require(items.first { $0.url?.lastPathComponent == "Code Cache" })
+    let handle = try FileHandle(forReadingFrom: cookie)
+    #expect(throws: HarborError.self) { try box.junk.revalidate(http) }
+    try handle.close()
+    try box.junk.revalidate(http)
+    let directory = try #require(http.url)
+    try FileManager.default.moveItem(at: directory, to: box.home.appending(path: "moved"))
+    try box.junk.revalidate(code)
+    #expect(FileManager.default.fileExists(atPath: cookie.path))
+}
+
+@Test func autoSelectsOnlyRecognizedRecentCachesAndBuildProducts() throws {
+    let box = try Sandbox()
+    for path in ["Library/Caches/Network/Cache.db", "Library/Caches/Mixed/Cache.db",
+                 "Library/Caches/Mixed/important", "Library/Caches/Web/WebKit/NetworkCache/blob",
+                 "Library/Caches/Web/WebKit/LocalStorage/records", "Library/Caches/ClipboardApp/Clipboard/data",
+                 "Library/Developer/Xcode/DerivedData/ModuleCache.noindex/cache",
+                 "Library/Developer/Xcode/DerivedData/Project-abcdefghijklmnopqrstuvwxyzab/Build/file",
+                 "Library/Developer/Xcode/DerivedData/Other-abcdefghijklmnopqrstuvwxyzab/Build/file",
+                 "Library/Developer/Xcode/DerivedData/Other-abcdefghijklmnopqrstuvwxyzab/SourcePackages/file",
+                 "Library/Developer/Xcode/DerivedData/Unknown/Build/file"] {
+        try box.file(path)
+    }
+    let items = try box.junk.find(downloads: false, project: nil).items
+    #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) ==
+        ["Network", "Web · NetworkCache", "ModuleCache.noindex", "Project-abcdefghijklmnopqrstuvwxyzab"])
+    #expect(!items.contains { $0.title == "Web" })
+    #expect(items.filter { !$0.safeForJunkSelection }.count == 4)
+    for item in items where item.safeForJunkSelection { try box.junk.revalidate(item) }
+}
+
+@Test func ageDoesNotMakeClipboardOrInstalledBrowsersDisposable() throws {
+    let box = try Sandbox()
+    try box.file("Library/Caches/Example/Clipboard/document")
+    try box.file("Library/Caches/ms-playwright/chromium-1/program")
+    let items = try box.junk.find(downloads: false, project: nil, now: Date(timeIntervalSinceNow: 60 * 86400)).items
+    #expect(items.count == 2 && items.allSatisfy { !$0.safeForJunkSelection })
+}
+
+@Test func clearingWebCacheDoesNotMakeRemainingProfileDisposable() throws {
+    let box = try Sandbox()
+    try box.file("Library/Caches/Example/WebKit/LocalStorage/document")
+    try box.file("Library/Caches/Example/WebKit/NetworkCache/blob")
+    let initial = try box.junk.find(downloads: false, project: nil).items
+    let cache = try #require(initial.first?.url)
+    #expect(cache.lastPathComponent == "NetworkCache")
+    try FileManager.default.moveItem(at: cache, to: box.home.appending(path: "moved"))
+    let later = try box.junk.find(downloads: false, project: nil, now: Date(timeIntervalSinceNow: 60 * 86400)).items
+    #expect(later.count == 1 && later.first?.safeForJunkSelection == false)
 }

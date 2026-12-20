@@ -85,6 +85,7 @@ package struct Candidate: Identifiable, Sendable {
     package let risk: Risk
     package let operation: Operation
     package var junk: JunkKind? = nil
+    var webCacheRoot: URL? = nil
     package var safeForJunkSelection: Bool {
         guard blockedReason == nil, activity != nil else { return false }
         switch junk {

@@ -8,12 +8,22 @@ package enum FinderTrash {
             set sourceItem to POSIX file (item 1 of argv) as alias
             try
                 with timeout of 180 seconds
-                    if (count of argv) is 1 then
-                        tell application "Finder" to set movedItem to delete sourceItem
-                    else
-                        set destinationFolder to POSIX file (item 2 of argv) as alias
-                        tell application "Finder" to set movedItem to move sourceItem to destinationFolder without replacing
-                    end if
+                    if (count of argv) is 2 then set destinationFolder to POSIX file (item 2 of argv) as alias
+                    tell application id "com.apple.finder"
+                        -- Finder owns the authentication prompt. Activation is asynchronous.
+                        if not frontmost then
+                            activate
+                            repeat 50 times
+                                if frontmost then exit repeat
+                                delay 0.02
+                            end repeat
+                        end if
+                        if (count of argv) is 1 then
+                            set movedItem to delete sourceItem
+                        else
+                            set movedItem to move sourceItem to destinationFolder without replacing
+                        end if
+                    end tell
                 end timeout
                 return POSIX path of (movedItem as alias)
             on error messageText number code

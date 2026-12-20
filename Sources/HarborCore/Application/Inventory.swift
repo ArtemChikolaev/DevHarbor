@@ -2,7 +2,7 @@ import Foundation
 import CoreServices
 
 package struct Inventory: Sendable {
-    private let home: URL
+    package let home: URL
     private let meter: any Measuring
     private let trash: any Recycling
     private let roots: [URL]
@@ -137,7 +137,7 @@ package struct Inventory: Sendable {
         return result
     }
 
-    package func caches() throws -> Findings {
+    package func caches(skipping measured: Set<String> = []) throws -> Findings {
         var rules: [Rule] = []
         var notes: [String] = []
         rules += try XcodeFiles.rules(home: home, notes: &notes)
@@ -171,7 +171,7 @@ package struct Inventory: Sendable {
                 }
             }
         }
-        var result = try collect(rules, open: OpenFiles())
+        var result = try collect(rules.filter { !measured.contains(home.appending(path: $0.path).path) }, open: OpenFiles())
         result.notes += notes
         return result
     }
@@ -345,17 +345,33 @@ extension Inventory {
     }
 
     package func leftovers(_ history: [Receipt]) throws -> Findings {
-        let ids = Set(history.filter { !$0.restored && $0.original?.pathExtension == "app" }.compactMap(\.bundleID))
         var result = Findings()
-        result.notes = ["Проверяются удаления с версии 1.1.0. Совпадение ID не подтверждает, что данные больше не нужны."]
+        let ids = try absentOwners(history)
         guard !ids.isEmpty else { return result }
+        result.notes = ["Проверяются удаления с версии 1.1.0. Совпадение ID не подтверждает, что данные больше не нужны."]
+        let open = try OpenFiles()
+        for id in ids {
+            let matches = try collect(Self.dataRules(id), open: open)
+            result.items += matches.items.map { value in
+                var item = value
+                item.leftoverID = id
+                return item
+            }
+            result.notes += matches.notes
+        }
+        return result
+    }
+
+    private func absentOwners(_ history: [Receipt]) throws -> [String] {
+        let ids = Set(history.filter { !$0.restored && $0.original?.pathExtension == "app" }.compactMap(\.bundleID))
+        guard !ids.isEmpty else { return [] }
         let installed = try scanApplications()
         guard !installed.incomplete else {
-            result.notes.append("Проверены не все папки приложений. Поиск приостановлен.")
-            return result
+            throw HarborError("Проверены не все папки приложений. Поиск приостановлен.")
         }
         let known = Set(installed.apps.map { $0.bundleID.lowercased() })
         var seen = Set<String>()
+        var absent: [String] = []
         for id in ids.sorted() {
             try Task.checkCancellation()
             guard id.range(of: #"^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$"#, options: .regularExpression) != nil,
@@ -365,15 +381,30 @@ extension Inventory {
                       !$0.pathComponents.contains(".Trash") && !$0.pathComponents.contains(".Trashes") &&
                       FileManager.default.fileExists(atPath: $0.path)
                   }) else { continue }
-            let matches = try collect(Self.dataRules(id))
-            result.items += matches.items
-            result.notes += matches.notes
+            absent.append(id)
         }
-        return result
+        return absent
     }
 
-    package func startupItems() throws -> Findings {
+    func verifyLeftover(_ item: Candidate, owner: String, history: [Receipt]) throws {
+        let records = history.filter { $0.bundleID == owner }
+        guard !records.isEmpty, let url = item.url,
+              Self.dataRules(owner).contains(where: { home.appending(path: $0.path).path == item.id }),
+              try absentOwners(records).contains(owner) else {
+            throw HarborError("Не удалось подтвердить отсутствие приложения \(owner). Обновите результаты.")
+        }
+        try checkContents(item, at: url, open: OpenFiles())
+    }
+
+    package func startupItems(control: StartupControl = StartupControl()) throws -> Findings {
         var result = Findings()
+        let overrides: [String: Bool]?
+        do { overrides = try control.overrides() }
+        catch {
+            try Task.checkCancellation()
+            overrides = nil
+            result.notes.append(error.localizedDescription)
+        }
         for folder in [home.appending(path: "Library/LaunchAgents"), URL(filePath: "/Library/LaunchAgents"),
                        URL(filePath: "/Library/LaunchDaemons")] {
             try Task.checkCancellation()
@@ -381,13 +412,22 @@ extension Inventory {
             guard (try? trash.identity(folder)) != nil,
                   let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             else { result.notes.append("Нет доступа • " + folder.path); continue }
-            for url in files.sorted(by: { $0.path < $1.path }) where url.pathExtension == "plist" {
+            for entry in files.sorted(by: { $0.path < $1.path }) where entry.pathExtension == "plist" {
+                let url = folder.appending(component: entry.lastPathComponent)
                 try Task.checkCancellation()
                 var info = stat()
                 guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
                       let key = try? trash.identity(url) else { continue }
-                result.items.append(Candidate(title: url.lastPathComponent, subtitle: folder.path, icon: "gearshape",
+                let owner: String
+                if let path = Installation.program(in: url) {
+                    if let boundary = path.range(of: ".app/Contents/") {
+                        let bundle = URL(filePath: String(path[..<boundary.lowerBound]) + ".app")
+                        owner = "Приложение • " + bundle.lastPathComponent
+                    } else { owner = "Программа • " + path }
+                } else { owner = "Приложение не определено" }
+                result.items.append(Candidate(title: url.lastPathComponent, subtitle: owner, icon: "gearshape",
                                               bytes: info.st_size, risk: .service, operation: .trash(url, key),
+                                              agent: overrides.flatMap { control.agent(url, home: home, overrides: $0) },
                                               activity: .modified(info.st_mtimespec.tv_sec), blockedReason: "Только просмотр"))
             }
         }

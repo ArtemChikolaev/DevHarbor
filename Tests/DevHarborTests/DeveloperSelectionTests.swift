@@ -63,3 +63,33 @@ import Testing
     report.finish(outcome)
     #expect(report.estimate.contains("42") && !report.details.contains("В Корзину"))
 }
+
+@MainActor
+@Test func smartFilterSeparatesManagedResourcesAndKeepsOnlyVisiblePaths() {
+    let model = Model()
+    model.page = .junk
+    func file(_ path: String, _ risk: Risk) -> Candidate {
+        Candidate(title: path, subtitle: "", icon: "", bytes: 42, risk: risk,
+                  operation: .trash(URL(filePath: path), Identity(device: 0, inode: 1, created: 0, nanos: 0)),
+                  junk: .caches, activity: Activity(Date(), source: .modified))
+    }
+    let managed = Candidate(title: "Phone", subtitle: "", icon: "", bytes: 10, risk: .permanent,
+                            operation: .simulator(UUID()), smartSource: .simulators)
+    var locked = file("/tmp/test/blocked", .cache)
+    locked.blockedReason = "Busy"
+    model.findings.items = [file("/tmp/test/cache", .cache), file("/tmp/test2/data", .review), locked, managed]
+    model.toggle(managed.id)
+    #expect(model.chosen.isEmpty && model.selected.isEmpty)
+    model.selectVisible { _ in true }
+    #expect(model.chosen.count == 2 && !model.selected.contains(managed.id))
+    model.smartFilter = .safe
+    #expect(model.chosen.map(\.id) == ["/tmp/test/cache"])
+    model.smartFilter = .manual
+    #expect(model.chosen.isEmpty && model.visibleResources.count == 2)
+    model.smartFilter = .blocked
+    #expect(model.visibleResources.map(\.id) == [locked.id])
+    model.findOnDisk(URL(filePath: "/tmp/test"))
+    #expect(model.visibleResources.map(\.id) == ["/tmp/test/cache", locked.id])
+    model.query = "/tmp/test/cache/entry"
+    #expect(model.visibleResources.map(\.id) == ["/tmp/test/cache"])
+}

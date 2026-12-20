@@ -84,13 +84,16 @@ private struct RuntimeView: View {
                     ScrollView { Text(report.notes.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 75)
                 }
             }
-            if report.groups.isEmpty {
+            if !model.query.isEmpty {
+                Button("Все среды") { model.query = "" }
+            }
+            if report.groups.isEmpty || (!model.query.isEmpty && !report.groups.contains { $0.removal?.id == model.query }) {
                 Placeholder(icon: "iphone", title: "Нет сведений о средах", detail: "Проверьте установку Xcode и выбор Command Line Tools.")
             } else {
                 ScrollView {
                     // There are few groups. Lazy height estimates can loop when several expand during scrolling.
                     VStack(spacing: 0) {
-                        ForEach(report.groups) { group in
+                        ForEach(report.groups.filter { model.query.isEmpty || $0.removal?.id == model.query }) { group in
                             row(group)
                             Divider()
                         }

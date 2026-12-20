@@ -18,9 +18,11 @@ package struct Cleanup: Sendable {
     private let trash: any Recycling
     private let resources: Resources
     private let inventory: Inventory
+    private let journal: Journal?
 
     package init(trash: any Recycling = Trash(), resources: Resources = Resources(),
-                 inventory: Inventory = Inventory()) {
+                 inventory: Inventory = Inventory(), journal: Journal? = nil) {
+        self.journal = journal
         self.inventory = inventory
         self.trash = trash
         self.resources = resources
@@ -34,6 +36,9 @@ package struct Cleanup: Sendable {
                          record: (@Sendable (Receipt) throws -> Void)? = nil,
                          systemMove: (@Sendable (URL, Identity) async throws -> URL)? = nil,
                          isRunning: @Sendable (Application) -> Bool = { _ in false }) async -> Outcome {
+        guard !items.contains(where: { $0.smartSource != nil && $0.url == nil }) else {
+            return Outcome(failure: "Подтвердите удаление ресурса в соответствующем разделе.")
+        }
         if items.count > 1, items.contains(where: { if case .runtime = $0.operation { return true }; return false }) {
             return Outcome(failure: "Подтвердите удаление каждой среды отдельно.")
         }
@@ -62,7 +67,10 @@ package struct Cleanup: Sendable {
                 let destination: URL?
                 let identity: Identity?
                 if case .trash(let url, let key) = item.operation {
-                    if item.id == app?.id {
+                    if let owner = item.leftoverID {
+                        guard let journal else { throw HarborError("История удалений недоступна.") }
+                        try inventory.verifyLeftover(item, owner: owner, history: journal.loadForRestore())
+                    } else if item.id == app?.id {
                         let scan = try DiskScanner().size(url)
                         guard scan.skipped == 0, !scan.containsDockerDisk, scan.bytes == item.bytes else {
                             throw HarborError("Содержимое приложения изменилось или защищено. Обновите список.")

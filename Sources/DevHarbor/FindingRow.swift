@@ -2,6 +2,7 @@ import HarborCore
 
 // Flatten before layout so expanding a group never changes the number of views per list element.
 enum FindingRow: Identifiable {
+    case smart(String, [Candidate])
     case junk(JunkKind, [Candidate])
     case tool(CacheSection)
     case cache(CacheSection)
@@ -9,6 +10,7 @@ enum FindingRow: Identifiable {
 
     var id: String {
         switch self {
+        case .smart(let title, _): "smart:" + title
         case .junk(let kind, _): "junk:" + kind.rawValue
         case .tool(let group): "tool:" + group.id
         case .cache(let group): "cache:" + group.id
@@ -19,9 +21,27 @@ enum FindingRow: Identifiable {
     static func rows(for items: [Candidate], page: Page, expanded: Set<JunkKind>,
                      cacheGroups: Set<String>, foldedTools: Set<String>) -> [Self] {
         var rows: [Self] = []
+        if [.junk, .projects, .leftovers].contains(page) {
+            let extra = items.filter { page != .junk || $0.junk == nil || $0.junk == .projects }
+            let groups = Dictionary(grouping: extra) { item -> String in
+                if item.junk == .projects, let url = item.url {
+                    return "Проект • " + url.deletingLastPathComponent().shortPath
+                }
+                if let owner = item.leftoverID { return "Остатки • " + owner }
+                return item.smartSource?.rawValue ?? "Другие файлы"
+            }
+            for title in groups.keys.sorted() {
+                guard let members = groups[title] else { continue }
+                rows.append(.smart(title, members))
+                if cacheGroups.contains(title) {
+                    rows += members.map { .item($0, nested: true) }
+                }
+            }
+            if page != .junk { return rows }
+        }
         switch page {
         case .junk:
-            let groups = Dictionary(grouping: items, by: \.junk)
+            let groups = Dictionary(grouping: items.filter { $0.junk != .projects }, by: \.junk)
             let kinds = groups.keys.compactMap { $0 }.sorted { lhs, rhs in
                 let a = groups[lhs]?.total ?? 0
                 let b = groups[rhs]?.total ?? 0

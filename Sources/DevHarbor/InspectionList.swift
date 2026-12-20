@@ -4,6 +4,7 @@ import HarborCore
 struct InspectionList: View {
     @Bindable var model: Model
     @State private var preview: Candidate?
+    @State private var pending: Candidate?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,7 +22,7 @@ struct InspectionList: View {
                 Text(model.findings.notes.joined(separator: "\n")).foregroundStyle(.secondary).textSelection(.enabled)
             }
             let items = model.findings.items.filter {
-                model.query.isEmpty || $0.id.localizedCaseInsensitiveContains(model.query) || $0.title.localizedCaseInsensitiveContains(model.query)
+                model.query.isEmpty || $0.id.localizedCaseInsensitiveContains(model.query) || $0.title.localizedCaseInsensitiveContains(model.query) || $0.subtitle.localizedCaseInsensitiveContains(model.query)
             }
             if model.busy { ProgressView() }
             else if items.isEmpty {
@@ -32,15 +33,33 @@ struct InspectionList: View {
                         Button { preview = item } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.title).fontWeight(.medium)
+                                Text(item.subtitle).lineLimit(1).truncationMode(.middle).help(item.subtitle)
                                 Text(item.id).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                                 Text(item.activity.activityLabel).font(.caption)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.plain)
-                        if let bytes = item.bytes { Text(bytes.size) }
+                        if let agent = item.agent {
+                            Toggle(agent.enabled ? "Включён" : "Выключен", isOn: Binding(
+                                get: { agent.enabled }, set: { _ in pending = item }
+                            )).toggleStyle(.switch).fixedSize()
+                                .accessibilityLabel("Автозапуск • " + agent.label)
+                        } else {
+                            Text(item.id.hasPrefix("/Library/") ? "Общая служба" : "Только просмотр")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .help("Переключение доступно для проверенных агентов текущего пользователя.")
+                        }
                         if let url = item.url { Reveal(url: url) }
                     }.padding(.vertical, 6)
                 }.listStyle(.plain).panel()
             }
-        }.sheet(item: $preview) { ComponentPreview(item: $0) }
+        }
+        .alert(item: $pending) { item in
+            let action = item.agent?.enabled == true ? "Выключить" : "Включить"
+            return Alert(title: Text(action + " автозапуск?"),
+                         message: Text("\(item.title)\n\(item.subtitle)\n\nИзменится разрешение на загрузку агента при следующем входе. Текущий процесс продолжит работу. Файлы останутся на месте."),
+                         primaryButton: .default(Text(action)) { model.toggleStartup(item) },
+                         secondaryButton: .cancel(Text("Отмена")))
+        }
+        .sheet(item: $preview) { ComponentPreview(item: $0) }
     }
 }

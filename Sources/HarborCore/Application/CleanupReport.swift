@@ -9,6 +9,7 @@ package struct CleanupReport: Codable, Identifiable, Sendable {
         package let title: String
         package let bytes: Int64?
         package let permanent: Bool
+        package var category: String?
         package var state: State = .unknown
         package var reason: String?
     }
@@ -30,7 +31,10 @@ package struct CleanupReport: Codable, Identifiable, Sendable {
         id = UUID()
         date = Date()
         self.title = title
-        rows = items.map { Row(id: $0.id, title: $0.title, bytes: $0.bytes, permanent: $0.url == nil) }
+        rows = items.map {
+            Row(id: $0.id, title: $0.title, bytes: $0.bytes, permanent: $0.url == nil,
+                category: $0.leftoverID ?? $0.junk?.rawValue ?? $0.smartSource?.rawValue)
+        }
     }
 
     package mutating func finish(_ outcome: Outcome) {

@@ -72,6 +72,10 @@ package struct JunkFinder: Sendable {
     }
 
     package func find(downloads: Bool, project: URL?, projectsOnly: Bool = false, now: Date = Date()) throws -> Findings {
+        try find(downloads: downloads, projects: project.map { [$0] } ?? [], projectsOnly: projectsOnly, now: now)
+    }
+
+    package func find(downloads: Bool, projects: [URL], projectsOnly: Bool = false, now: Date = Date()) throws -> Findings {
         let open = try OpenFiles()
         var result = Findings()
         // This sparse disk contains volumes and images. It must never become a cleanup candidate.
@@ -188,7 +192,7 @@ package struct JunkFinder: Sendable {
             }
             try visit(builds, depth: 1) { _, directory in directory ? .derived : nil }
         } else { result.dockerDiskBytes = nil }
-        if let project {
+        for project in projects {
             try visit(project, depth: 6) { url, directory in
                 directory && Self.isProjectOutput(url) ? .projects : nil
             }

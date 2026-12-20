@@ -34,7 +34,7 @@ extension CleanupReport {
         }
         lines += issues
         for row in rows {
-            lines.append([row.state.label, row.title, row.bytes?.size, row.id, row.reason].compactMap { $0 }.joined(separator: " • "))
+            lines.append([row.state.label, row.category, row.title, row.bytes?.size, row.id, row.reason].compactMap { $0 }.joined(separator: " • "))
         }
         return lines.joined(separator: "\n")
     }
@@ -68,6 +68,7 @@ struct ReportView: View {
                             Text(row.state.label).foregroundStyle(row.state == .trash || row.state == .removed ? Color.teal : .orange)
                             if let bytes = row.bytes { Text(bytes.size).monospacedDigit() }
                         }
+                        if let category = row.category { Text(category).font(.caption).foregroundStyle(.secondary) }
                         Text(row.id).foregroundStyle(.secondary).textSelection(.enabled)
                         if let reason = row.reason { Text(reason).textSelection(.enabled) }
                     }.padding(.vertical, 6)

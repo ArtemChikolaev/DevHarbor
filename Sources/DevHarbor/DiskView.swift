@@ -131,6 +131,9 @@ struct DiskView: View {
                                         Image(systemName: "chevron.right").opacity(entry.folder ? 0.45 : 0)
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
+                                Button { model.findOnDisk(entry.url) } label: { Image(systemName: "sparkles") }
+                                    .buttonStyle(.borderless).help("Найти в умной очистке")
+                                    .accessibilityLabel("Найти в очистке • " + entry.url.lastPathComponent)
                                 Reveal(url: entry.url)
                             }.monospacedDigit().frame(height: 51).help(entry.url.path)
                             Divider()

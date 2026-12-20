@@ -33,6 +33,11 @@ enum Installation {
     }
 
     static func linked(_ plist: URL, toBundle bundle: URL) -> Bool {
+        guard let program = program(in: plist) else { return false }
+        return program.hasPrefix(bundle.path + "/Contents/")
+    }
+
+    static func program(in plist: URL) -> String? {
         var info = stat()
         guard plist.pathExtension == "plist", plist.resolvingSymlinksInPath().path == plist.path,
               lstat(plist.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
@@ -40,8 +45,9 @@ enum Installation {
               let data = try? Data(contentsOf: plist),
               let service = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let program = service["Program"] as? String ?? (service["ProgramArguments"] as? [String])?.first,
-              program.hasPrefix(bundle.path + "/Contents/") else { return false }
+              program.hasPrefix("/") else { return nil }
         let url = URL(filePath: program)
-        return url.standardizedFileURL.path == program && url.resolvingSymlinksInPath().path == program
+        guard url.standardizedFileURL.path == program, url.resolvingSymlinksInPath().path == program else { return nil }
+        return program
     }
 }

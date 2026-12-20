@@ -73,15 +73,8 @@ struct FindingsView: View {
         let picked = items.filter { $0.blockedReason == nil && model.selected.contains($0.id) }
         let total = picked.total
         VStack(spacing: 14) {
-            if model.page == .projects {
-                HStack {
-                    Text(model.projectFolder?.shortPath ?? "Выберите папку с проектами").lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    if let root = model.projectFolder {
-                        Button("Исключить папку") { model.changeRule(.file(root)) }
-                    }
-                    Button("Выбрать папку…") { model.chooseProjects() }
-                }
+            if model.page == .projects || model.page == .junk {
+                ProjectControls(model: model)
             }
             if model.page == .simulators, let runtime = model.selectedRuntime {
                 HStack {
@@ -90,30 +83,19 @@ struct FindingsView: View {
                     Button("Все среды") { model.selectedRuntime = nil }
                 }
             }
-            if model.page == .junk {
-                HStack {
-                    Toggle("Включить Загрузки", isOn: $model.includeDownloads)
-                        .onChange(of: model.includeDownloads) { model.selected = [] }
-                    Toggle("Скрыть за последние 7 дней", isOn: $model.hideRecent)
-                    Spacer()
-                    if let project = model.projectFolder {
-                        Text(project.lastPathComponent).lineLimit(1).help(project.path)
-                        Button { model.projectFolder = nil; model.selected = [] } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }.buttonStyle(.borderless).help("Исключить проекты")
-                    }
-                    Button(model.projectFolder == nil ? "Добавить проекты…" : "Сменить папку…") {
-                        model.chooseProjects()
-                    }
-                }
-            }
             if model.scopeChanged {
                 Placeholder(icon: "arrow.clockwise", title: "Область поиска изменилась",
                             detail: "Нажмите «Обновить», чтобы применить новые параметры.")
             } else if let issue = model.problem {
                 Placeholder(icon: "exclamationmark.triangle", title: "Список недоступен", detail: issue)
             } else if model.busy {
-                Placeholder(icon: model.page.symbol, title: "Собираем данные…")
+                if model.page == .junk {
+                    ProgressView("\(model.scanStep + 1) из \(model.scanCount) • \(model.scanLabel)",
+                                 value: Double(model.scanStep), total: Double(model.scanCount))
+                        .frame(maxWidth: 350, maxHeight: .infinity)
+                } else {
+                    Placeholder(icon: model.page.symbol, title: "Собираем данные…")
+                }
             } else {
                 if !model.findings.notes.isEmpty {
                     DisclosureGroup("Замечания при проверке • \(model.findings.notes.count)") {
@@ -123,7 +105,7 @@ struct FindingsView: View {
                         }.frame(maxHeight: 80)
                     }.foregroundStyle(.secondary)
                 }
-                if model.page != .applications && !model.findings.items.isEmpty {
+                if model.page != .applications && (!model.findings.items.isEmpty || !model.query.isEmpty) {
                     HStack {
                         TextField("Поиск по названию, пути или ID", text: $model.query)
                             .textFieldStyle(.roundedBorder).controlSize(.large)
@@ -137,7 +119,7 @@ struct FindingsView: View {
                         }
                     }
                 }
-                if model.page == .junk, let bytes = model.findings.dockerDiskBytes, model.query.isEmpty,
+                if model.page == .junk, model.smartFilter == .all, let bytes = model.findings.dockerDiskBytes, model.query.isEmpty,
                    !model.hideRecent, model.age == .all {
                     HStack {
                         Image(systemName: "shippingbox")
@@ -180,8 +162,8 @@ struct FindingsView: View {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
                             if items.total > 0 { Text("•  \(items.total.size)").foregroundStyle(.secondary) }
-                            if model.page == .junk || model.page.isTool, items.contains(where: { $0.blockedReason != nil }) {
-                                Text("Доступно \(items.filter { $0.blockedReason == nil }.total.size)")
+                            if model.page == .junk || model.page.isTool && items.contains(where: { $0.blockedReason != nil }) {
+                                Text("В Корзину \(items.filter { $0.url != nil && $0.blockedReason == nil }.total.size)")
                                     .foregroundStyle(.secondary)
                                     .help("Закройте приложения и обновите список, чтобы проверить занятые файлы.")
                             }
@@ -254,6 +236,8 @@ struct FindingsView: View {
     }
 
     private var emptyDetail: String {
+        if model.page == .projects && model.projectFolders.isEmpty { return "Добавьте одну или несколько папок с проектами." }
+        if model.page == .junk && model.query.hasPrefix("/") { return "В этом пути нет распознанных объектов. Проверьте папки проектов и параметры поиска." }
         if !model.query.isEmpty || model.age != .all { return "Измените фильтры или запрос." }
         if model.page == .xcode {
             switch model.xcodePane {
@@ -270,6 +254,8 @@ struct FindingsView: View {
 
     @ViewBuilder private func finding(_ entry: FindingRow) -> some View {
         switch entry {
+        case .smart(let title, let members):
+            SmartHeader(title: title, items: members, expanded: $cacheGroups, selected: model.selected)
         case .junk(let kind, let members):
             category(kind, members)
                 .contextMenu { Button("Исключить категорию") { model.changeRule(.category(kind.rawValue)) } }
@@ -280,7 +266,10 @@ struct FindingsView: View {
             CacheHeader(model: model, group: group, expanded: $cacheGroups)
                 .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
         case .item(let item, let nested):
-            row(item).padding(.leading, nested ? 20 : 0)
+            Group {
+                if model.page == .junk && item.url == nil { ManagedLink(model: model, item: item) }
+                else { row(item) }
+            }.padding(.leading, nested ? 20 : 0)
                 .contextMenu {
                     Button("Всегда исключать") { model.changeRule(.item(item)) }
                     if item.junk == .projects, let root = item.url?.deletingLastPathComponent() {
@@ -404,7 +393,8 @@ struct FindingsView: View {
         let canInspect = item.url != nil || permanent
         let cachePage = model.page.isCache || model.page.isTool
         let riskLabel = cachePage ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue
-        let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : riskLabel)
+        let manual = item.leftoverID != nil || (model.page == .junk && !item.safeForJunkSelection)
+        let badge = item.blockedReason ?? (manual ? "Вручную" : item.safeForJunkSelection ? "Низкий риск" : riskLabel)
         return HStack(spacing: 9) {
             Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },
                                              set: { _ in model.toggle(item.id) }))
@@ -417,7 +407,12 @@ struct FindingsView: View {
                     Glyph(name: item.icon, color: color)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).fontWeight(.medium).lineLimit(model.page == .applications ? 2 : 1).truncationMode(.middle)
-                        if model.page == .android {
+                        if item.junk == .projects {
+                            Text(item.projectHint).font(.callout).foregroundStyle(.secondary)
+                        } else if item.leftoverID != nil || model.page == .junk && item.junk == nil {
+                            Text(item.url?.shortPath ?? item.id).font(.callout).lineLimit(1)
+                                .truncationMode(.middle).foregroundStyle(.secondary)
+                        } else if model.page == .android {
                             Text(item.subtitle).font(.callout).foregroundStyle(.secondary)
                                 .lineLimit(2).truncationMode(.middle)
                             if let data = item.dataBytes {
@@ -522,6 +517,10 @@ struct Review: View {
                  ? "Штатная команда удалит выбранные ресурсы вместе с их данными. Отменить это действие нельзя."
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
+            if picked.contains(where: { $0.leftoverID != nil }) {
+                Text("Остатки могут содержать документы и настройки. Проверьте содержимое перед переносом.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if picked.contains(where: { $0.xcodeKind == .archive }) {
                 Text("Убедитесь, что сохранили архивы и dSYM для диагностики сбоев выпущенных версий.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)

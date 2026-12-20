@@ -190,3 +190,26 @@ private struct StagedTrash: Recycling {
     #expect(free.map { $0.url!.lastPathComponent } == [names[0]])
     #expect(try JunkFinder(home: box.home, temporary: []).find(downloads: false, project: nil).items.isEmpty)
 }
+
+@Test func leftoverRequiresCurrentHistoryAndAbsentOwnerBeforeMoving() async throws {
+    let box = try Sandbox()
+    let file = try box.file("Library/Preferences/example.notes.plist")
+    let journal = Journal(directory: box.home)
+    try journal.prepare()
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let receipt = Receipt(id: UUID(), date: Date(), title: "Test", bytes: 42, original: box.apps.appending(path: "Test.app"),
+                          trashed: staging.appending(path: "Test.app"), identity: nil, batchID: UUID(), bundleID: "example.notes")
+    let item = try #require(box.inventory.leftovers([receipt]).items.first)
+    #expect(item.leftoverID == "example.notes" && !item.safeForJunkSelection)
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory, journal: journal)
+    #expect(await cleanup.perform([item]).completedIDs.isEmpty)
+    try journal.save([receipt])
+    let copy = try box.bundle("Reinstalled")
+    #expect(await cleanup.perform([item]).completedIDs.isEmpty)
+    try FileManager.default.removeItem(at: copy)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    let result = await cleanup.perform([item])
+    #expect(result.completedIDs == [item.id] && result.receipts.count == 1)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+}

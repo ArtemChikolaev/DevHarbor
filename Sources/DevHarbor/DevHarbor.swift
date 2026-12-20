@@ -74,7 +74,7 @@ struct MainView: View {
                         case .applications: ApplicationsView(model: model)
                         case .exclusions: ExclusionsView(model: model)
                         case .settings: PreferencesView(model: model)
-                        case .startup, .leftovers: InspectionList(model: model)
+                        case .startup: InspectionList(model: model)
                         case .history: HistoryView(model: model)
                         default: FindingsView(model: model)
                         }

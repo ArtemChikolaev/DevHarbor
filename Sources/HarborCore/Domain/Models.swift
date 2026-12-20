@@ -122,11 +122,15 @@ package struct Candidate: Identifiable, Sendable {
     package let bytes: Int64?
     package let risk: Risk
     package let operation: Operation
+    package var agent: StartupAgent?
+    package var leftoverID: String?
+    package var smartSource: SmartSource?
+    var mergedCategories: Set<String> = []
     package var junk: JunkKind? = nil
     package var managedPaths: [URL] = []
     var webCacheRoot: URL? = nil
     package var safeForJunkSelection: Bool {
-        guard blockedReason == nil, activity != nil else { return false }
+        guard leftoverID == nil, blockedReason == nil, activity != nil else { return false }
         switch junk {
         case .temporary, .reports, .logs: return risk == .disposable
         case .caches, .packages, .derived: return risk == .cache

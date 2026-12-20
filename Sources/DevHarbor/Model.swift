@@ -24,7 +24,7 @@ enum Page: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var isTool: Bool { self == .tools || self == .flutter }
     var isCache: Bool { self == .caches || self == .xcode }
-    var readOnly: Bool { self == .startup || self == .leftovers }
+    var readOnly: Bool { self == .startup }
     var symbol: String {
         switch self {
         case .projects: "folder.fill"
@@ -49,15 +49,15 @@ enum Page: String, CaseIterable, Identifiable {
 
     var caption: String {
         switch self {
-        case .projects: "Сборки и зависимости старше 30 дней в выбранной папке"
+        case .projects: "Сборки и зависимости старше 30 дней в выбранных папках"
         case .flutter: "Артефакты Flutter и FVM, индексы Dart, пакеты Pub"
         case .xcode: "Среды выполнения, архивы, символы устройств и кэши Xcode"
-        case .leftovers: "Совпадения по ID удалённых приложений • только просмотр"
-        case .startup: "Файлы LaunchAgents и LaunchDaemons • наличие файла не означает запуск"
+        case .leftovers: "Проверьте данные удалённых приложений перед переносом в Корзину"
+        case .startup: "Разрешение запуска при входе • работающие процессы не останавливаются"
         case .exclusions: "Защищённые объекты видны в результатах, но недоступны для очистки"
         case .settings: "Параметры DevHarbor и сведения о приложении"
         case .overview: "Хранилище Mac и инструменты очистки"
-        case .junk: "Кэши, журналы, временные файлы и следы сборок"
+        case .junk: "Файлы, проекты, остатки приложений и ресурсы разработки"
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .tools: "Индексы, пакеты и артефакты сборок • закройте IDE и остановите сборки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
@@ -134,12 +134,18 @@ final class Model {
         set { sessions[page]!.query = newValue; filtersChanged() }
     }
     var includeDownloads = false
-    var projectFolder: URL?
+    var projectFolders = (UserDefaults.standard.stringArray(forKey: "projectFolders") ?? [])
+        .filter { $0.hasPrefix("/") }.map { URL(filePath: $0, directoryHint: .isDirectory) }
     private var scannedDownloads = false
-    private var projectsRoot: URL?
-    private var scannedProject: URL?
+    private var projectsRoot: [URL] = []
+    private var scannedProjects: [URL] = []
+    var scanStep = 0
+    var scanCount = 1
+    var scanLabel = ""
+    var smartFilter: SmartFilter = .all { didSet { filtersChanged() } }
     var scopeChanged: Bool {
-        page == .projects && projectFolder != projectsRoot || page == .junk && (includeDownloads != scannedDownloads || projectFolder != scannedProject)
+        page == .projects && projectFolders != projectsRoot ||
+        page == .junk && (includeDownloads != scannedDownloads || projectFolders != scannedProjects)
     }
     private var recentHidden = false
     var hideRecent: Bool {
@@ -188,6 +194,7 @@ final class Model {
             session.filteredByRules = items
         }
         if page.readOnly { return items.map { var item = $0; item.blockedReason = "Только просмотр"; return item } }
+        if page == .junk { items = items.filter(smartFilter.includes) }
         if page == .flutter { items = items.filter { $0.cacheGroup == "Flutter и Dart" || $0.title == "Dart Analysis Server" } }
         if page == .xcode { items = items.filter(xcodePane.includes) }
         if page == .android { items = items.filter(androidPane.includes) }
@@ -198,12 +205,23 @@ final class Model {
         return items.filter { item in
             (!hideRecent || (item.activity?.days(at: now) ?? 0) >= 7) &&
             age.matches(item.activity, now: now) && (!missingOnly || item.missingRuntime) &&
-            (query.isEmpty || [item.title, item.subtitle, item.id, item.cacheGroup ?? ""].contains { $0.localizedCaseInsensitiveContains(query) })
+            matchesSearch(item)
         }
     }
 
+    private func matchesSearch(_ item: Candidate) -> Bool {
+        guard !query.isEmpty else { return true }
+        if page == .junk && query.hasPrefix("/") {
+            return ([item.url].compactMap { $0 } + item.managedPaths).contains { url in
+                url.path == query || url.path.hasPrefix(query + "/") || query.hasPrefix(url.path + "/")
+            }
+        }
+        return [item.title, item.subtitle, item.id, item.cacheGroup, item.leftoverID, item.smartSource?.rawValue]
+            .contains { $0?.localizedCaseInsensitiveContains(query) == true }
+    }
+
     func selectVisible(where include: (Candidate) -> Bool) {
-        selected = Set(visibleResources.filter { $0.blockedReason == nil && include($0) }.map(\.id))
+        selected = Set(visibleResources.filter { (page != .junk || $0.risk != .permanent) && $0.blockedReason == nil && include($0) }.map(\.id))
     }
 
     func setSafeJunk(_ enabled: Bool, group: JunkKind? = nil) {
@@ -247,6 +265,7 @@ final class Model {
         case .simulators: return "Удаление симуляторов Apple"
         case .android: return "Удаление компонентов Android"
         case .docker: return "Удаление образов Docker"
+        case .leftovers: return "Остатки приложений"
         case .projects: return "Очистка сборок проектов"
         case .flutter: return "Очистка Flutter и Dart"
         case .xcode: return xcodePane == .runtimes ? "Удаление среды Xcode" : "Очистка Xcode"
@@ -254,8 +273,8 @@ final class Model {
         case .caches: return "Очистка кэшей и сборок"
         case .junk:
             let groups = Set(chosen.compactMap(\.junk))
-            if groups.count == 1, let group = groups.first { return "Очистка • " + group.rawValue }
-            return "Очистка мусора"
+            if chosen.allSatisfy({ $0.junk != nil }), groups.count == 1, let group = groups.first { return "Очистка • " + group.rawValue }
+            return "Умная очистка"
         default: return "Перенос в Корзину"
         }
     }
@@ -292,9 +311,12 @@ final class Model {
     var status: String?
     private let inventory: Inventory
     private let resources = Resources()
+    private let startupControl = StartupControl()
     let journal: Journal
 
-    var chosen: [Candidate] { visibleResources.filter { $0.blockedReason == nil && selected.contains($0.id) } }
+    var chosen: [Candidate] {
+        visibleResources.filter { (page != .junk || $0.risk != .permanent) && $0.blockedReason == nil && selected.contains($0.id) }
+    }
     var filteredApps: [Application] {
         apps.filter { age.matches($0.activity) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
             $0.bundleID.localizedCaseInsensitiveContains(query)) }
@@ -322,7 +344,7 @@ final class Model {
     }
 
     func loadIfNeeded() {
-        let needsRefresh = (page == .history || page == .leftovers || page == .simulators || (page == .xcode && xcodePane == .runtimes)) && session.stale
+        let needsRefresh = session.stale && !session.busy && ![.disk, .settings, .exclusions].contains(page)
         if page != .disk && (!session.started || needsRefresh) { reload() }
     }
 
@@ -337,14 +359,14 @@ final class Model {
         case .exclusions: readRules()
         case .settings: break
         case .startup:
-            target.start({ [inventory] in try inventory.startupItems() }) { target.publish($0) }
+            target.start({ [inventory, startupControl] in try inventory.startupItems(control: startupControl) }) { target.publish($0) }
         case .leftovers:
             target.start({ [inventory, journal] in try inventory.leftovers(journal.loadForRestore()) }) { target.publish($0) }
         case .projects:
-            projectsRoot = projectFolder
-            target.start({ [projectFolder] in
-                guard let projectFolder else { return Findings() }
-                return try JunkFinder().find(downloads: false, project: projectFolder, projectsOnly: true)
+            projectsRoot = projectFolders
+            target.start({ [projectFolders] in
+                guard !projectFolders.isEmpty else { return Findings() }
+                return try JunkFinder().find(downloads: false, projects: projectFolders, projectsOnly: true)
             }) { target.publish($0) }
         case .tools, .flutter:
             target.start({ [inventory] in try inventory.tools() }) { target.publish($0) }
@@ -364,9 +386,14 @@ final class Model {
             }
         case .junk:
             scannedDownloads = includeDownloads
-            scannedProject = projectFolder
-            target.start({ [includeDownloads, projectFolder] in
-                try JunkFinder().find(downloads: includeDownloads, project: projectFolder)
+            scannedProjects = projectFolders
+            scanStep = 0
+            scanLabel = "Подготовка"
+            let scanner = SmartCleanup(inventory: inventory, resources: resources, journal: journal)
+            target.start({ [includeDownloads, projectFolders, weak self] in
+                try await scanner.scan(downloads: includeDownloads, projects: projectFolders) { [weak self] step, count, label in
+                    await self?.advance(step, count, label)
+                }
             }) { target.publish($0) }
         case .disk:
             disk.refresh()
@@ -422,12 +449,52 @@ final class Model {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.prompt = "Добавить папку проектов"
-        if panel.runModal() == .OK, let url = panel.url {
-            projectFolder = url
-            if page == .projects { reload() }
-            selected = []
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Добавить папки"
+        if panel.runModal() == .OK { updateProjects(projectFolders + panel.urls) }
+    }
+
+    func updateProjects(_ urls: [URL]) {
+        var seen = Set<String>()
+        projectFolders = urls.map { $0.standardizedFileURL }.filter { seen.insert($0.path).inserted }
+        UserDefaults.standard.set(projectFolders.map(\.path), forKey: "projectFolders")
+        selected = []
+        if page == .projects { reload() }
+    }
+
+    private func advance(_ step: Int, _ count: Int, _ label: String) {
+        guard !Task.isCancelled else { return }
+        scanStep = step
+        scanCount = count
+        scanLabel = label
+    }
+
+    func openResource(_ item: Candidate) {
+        let destination: Page
+        switch item.operation {
+        case .runtime:
+            xcodePane = .runtimes
+            destination = .xcode
+        case .simulator: destination = .simulators
+        case .android, .sdk: destination = .android
+        case .image: destination = .docker
+        case .trash: return
         }
+        navigate(destination)
+        age = .all
+        if destination == .simulators { selectedRuntime = nil; missingOnly = false }
+        if destination == .android { androidPane = .all }
+        query = item.id
+        if stale || cancelled { reload() }
+    }
+
+    func findOnDisk(_ url: URL) {
+        navigate(.junk)
+        smartFilter = .all
+        hideRecent = false
+        age = .all
+        query = url.path
+        if scopeChanged || cancelled { reload() }
     }
 
     func chooseFolder() {
@@ -484,7 +551,7 @@ final class Model {
     }
 
     func toggle(_ id: String) {
-        guard visibleResources.contains(where: { $0.id == id && $0.blockedReason == nil }) else { return }
+        guard visibleResources.contains(where: { (page != .junk || $0.risk != .permanent) && $0.id == id && $0.blockedReason == nil }) else { return }
         if let app = current, findings.items.contains(where: { $0.id == id && $0.risk == .service }),
            !selected.contains(app.id) { return }
         if !selected.insert(id).inserted {
@@ -492,6 +559,25 @@ final class Model {
             if id == current?.id {
                 selected.subtract(findings.items.filter { $0.risk == .service }.map(\.id))
             }
+        }
+    }
+
+    func toggleStartup(_ item: Candidate) {
+        guard page == .startup, !changing, !busy, let agent = item.agent else { return }
+        status = nil
+        changing = true
+        session.start(scan: false, { [startupControl, inventory] in
+            do {
+                try startupControl.toggle(item, home: inventory.home)
+                return nil as String?
+            } catch { return error.localizedDescription }
+        }) { error in
+            self.changing = false
+            self.message = error
+            if error == nil {
+                self.status = (agent.enabled ? "Автозапуск выключен • " : "Автозапуск включён • ") + agent.label
+            }
+            self.reload()
         }
     }
 
@@ -523,7 +609,7 @@ final class Model {
                 report.finish(outcome)
                 return (outcome, report)
             }
-            var result = await Cleanup(resources: resources, inventory: inventory).perform(items, app: app, batchID: report.id,
+            var result = await Cleanup(resources: resources, inventory: inventory, journal: journal).perform(items, app: app, batchID: report.id,
                 exclusions: ExclusionPolicy(savedRules), batchTitle: title, shouldProceed: proceed,
                 record: journal.record, systemMove: WorkspaceTrash.move) {
                 !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty
@@ -679,6 +765,7 @@ final class Model {
                 self.reportsError = nil
                 self.restoreStates = [:]
                 self.session(for: .leftovers).stale = true
+                self.session(for: .junk).stale = true
                 self.status = nil
             } else {
                 self.message = error

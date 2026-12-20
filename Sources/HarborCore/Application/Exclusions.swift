@@ -80,6 +80,9 @@ package struct ExclusionPolicy: Sendable {
     }
 
     package func excludes(_ item: Candidate, app: Application? = nil) -> Bool {
+        if let owner = item.leftoverID, bundles.contains(owner.lowercased()) { return true }
+        if !categories.isDisjoint(with: item.mergedCategories) { return true }
+        if let source = item.smartSource, categories.contains(source.rawValue) { return true }
         if let app, bundles.contains(app.bundleID.lowercased()) { return true }
         if let group = item.junk?.rawValue ?? item.cacheGroup, categories.contains(group) { return true }
         if case .runtime(let target) = item.operation, !resources.isDisjoint(with: target.deviceIDs) { return true }

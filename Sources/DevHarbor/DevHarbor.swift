@@ -60,6 +60,15 @@ struct MainView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .disabled(model.changing)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.volume = Volume.startup()
+        }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { break }
+                if NSApp.isActive { model.volume = Volume.startup() }
+            }
+        }
         .overlay {
             if model.changing {
                 ProgressView("Выполняем операцию…").padding(30)
@@ -96,7 +105,7 @@ struct MainView: View {
                     Capsule().fill(.quaternary)
                     Capsule().fill(accentGradient).frame(width: geo.size.width * model.volume.fraction)
                 }.frame(height: 6)
-                Text("Свободно \(model.volume.free.size)").font(.callout).foregroundStyle(.secondary)
+                Text("Доступно \(model.volume.available.size)").font(.callout).foregroundStyle(.secondary)
             }
             .padding(14).padding(.bottom, 12)
         }
@@ -112,6 +121,9 @@ struct MainView: View {
                         .foregroundStyle(active ? Color.white : .accentColor)
                     Text(page.rawValue)
                     Spacer()
+                    if page == .disk && !active && model.disk.busy {
+                        ProgressView().controlSize(.small).help("Анализ продолжается")
+                    }
                 }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(active ? Color.white : .primary)
@@ -133,7 +145,7 @@ struct MainView: View {
             if model.busy && !model.changing {
                 ProgressView().controlSize(.small)
                 Button("Отменить") { model.stop() }
-            } else if model.page != .history && (model.page != .disk || model.root != nil) {
+            } else if model.page != .history && (model.page != .disk || model.disk.root != nil) {
                 Button { model.reload() } label: {
                     Label("Обновить", systemImage: "arrow.clockwise")
                 }.keyboardShortcut("r").controlSize(.large)

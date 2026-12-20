@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .target(name: "HarborCore"),
         .executableTarget(name: "DevHarbor", dependencies: ["HarborCore"]),
+        .testTarget(name: "DevHarborTests", dependencies: ["DevHarbor", "HarborCore"]),
         .testTarget(name: "HarborCoreTests", dependencies: ["HarborCore"])
     ]
 )

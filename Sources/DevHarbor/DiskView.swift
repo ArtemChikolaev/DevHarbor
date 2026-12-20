@@ -20,21 +20,24 @@ struct DiskView: View {
                     Label("Выбрать папку…", systemImage: "folder")
                 }.buttonStyle(.borderedProminent)
             }.controlSize(.large)
-            if let root = model.root {
+            if let root = model.disk.root {
                 HStack {
-                    Button { model.goBack() } label: { Image(systemName: "chevron.left") }
-                        .disabled(model.trail.isEmpty).help("Назад")
+                    Button { model.disk.back() } label: { Image(systemName: "chevron.left") }
+                        .disabled(!model.disk.canGoBack).help("Назад")
                     Text(root.shortPath).lineLimit(1).truncationMode(.middle).fontWeight(.medium)
                     Reveal(url: root)
                     Spacer()
-                    if let scan = model.scan { Text(scan.bytes.size).font(.title2.bold()) }
+                    if let scan = model.disk.scan { Text(scan.bytes.size).font(.title2.bold()) }
                 }
             }
             if model.busy {
-                Placeholder(icon: "chart.pie", title: "Сканирование…", detail: "Обработано объектов: \(model.progress)")
+                Placeholder(icon: "chart.pie", title: "Сканирование…", detail: "Обработано объектов: \(model.disk.progress)")
+            } else if model.disk.cancelled {
+                Placeholder(icon: "stop.circle", title: "Сканирование остановлено",
+                            detail: "Нажмите «Обновить», чтобы запустить новый анализ.")
             } else if let problem = model.problem {
                 Placeholder(icon: "exclamationmark.triangle", title: "Не удалось прочитать папку", detail: problem)
-            } else if let scan = model.scan {
+            } else if let scan = model.disk.scan {
                 contents(scan)
             } else {
                 Placeholder(icon: "folder.badge.plus", title: "Выберите, что просканировать",
@@ -44,9 +47,10 @@ struct DiskView: View {
     }
 
     private func contents(_ scan: Scan) -> some View {
-        let entries = model.largest ? scan.largest : scan.children
+        @Bindable var disk = model.disk
+        let entries = model.disk.largest ? scan.largest : scan.children
         return VStack(spacing: 14) {
-            if !model.largest && scan.bytes > 0 {
+            if !model.disk.largest && scan.bytes > 0 {
                 GeometryReader { geo in
                     HStack(spacing: 0) {
                         ForEach(Array(entries.prefix(colors.count).enumerated()), id: \.element.id) { index, item in
@@ -60,7 +64,7 @@ struct DiskView: View {
                 }.frame(height: 27).clipShape(RoundedRectangle(cornerRadius: 8))
             }
             HStack {
-                Picker("Режим", selection: $model.largest) {
+                Picker("Режим", selection: $disk.largest) {
                     Text("Содержимое").tag(false)
                     Text("Топ-50 файлов").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -80,7 +84,7 @@ struct DiskView: View {
                             let entry = entries[i]
                             let ratio = Double(entry.bytes) / Double(max(1, scan.bytes))
                             HStack(spacing: 12) {
-                                Circle().fill(!model.largest && i < colors.count ? colors[i] : Color.secondary.opacity(0.35))
+                                Circle().fill(!model.disk.largest && i < colors.count ? colors[i] : Color.secondary.opacity(0.35))
                                     .frame(width: 9, height: 9)
                                 Button { open(entry) } label: {
                                     HStack(spacing: 12) {
@@ -88,7 +92,7 @@ struct DiskView: View {
                                             .font(.title2).foregroundStyle(entry.folder ? Color.cyan : .secondary)
                                         VStack(alignment: .leading) {
                                             Text(entry.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                            if model.largest {
+                                            if model.disk.largest {
                                                 Text(entry.url.deletingLastPathComponent().shortPath)
                                                     .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
                                             }
@@ -105,7 +109,7 @@ struct DiskView: View {
                             Divider()
                         }
                     }.padding(.horizontal, 16)
-                }.panel().id(model.largest)
+                }.panel().id(model.disk.largest)
             }
         }
     }

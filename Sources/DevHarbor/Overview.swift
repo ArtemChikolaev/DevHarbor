@@ -25,9 +25,12 @@ struct Overview: View {
                         Label(volume.name, systemImage: "internaldrive.fill").font(.title2.bold())
                         HStack(spacing: 26) {
                             metric("Занято", volume.used, .blue)
-                            metric("Свободно", volume.free, .teal)
+                            metric("Доступно", volume.available, .teal)
                             metric("Всего", volume.capacity, .secondary)
                         }
+                        Text("Свободно \(volume.free.size) • macOS может освободить ещё \(volume.purgeable.size)")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Button { model.navigate(.disk) } label: {
                             Label("Анализ диска", systemImage: "chart.pie.fill")
                         }.buttonStyle(.borderedProminent).controlSize(.large)

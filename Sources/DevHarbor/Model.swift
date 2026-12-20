@@ -37,22 +37,6 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
-struct Volume {
-    let name: String
-    let capacity: Int64
-    let free: Int64
-    var used: Int64 { max(0, capacity - free) }
-    var fraction: Double { min(1, Double(used) / Double(max(1, capacity))) }
-
-    init() {
-        let home = URL.homeDirectory
-        let stats = try? FileManager.default.attributesOfFileSystem(forPath: home.path)
-        capacity = (stats?[.systemSize] as? NSNumber)?.int64Value ?? 0
-        free = (stats?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
-        name = (try? URL(filePath: "/").resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? "Macintosh HD"
-    }
-}
-
 extension Int64 {
     var size: String {
         formatted(.byteCount(style: .file, spellsOutZero: false).locale(Locale(identifier: "ru_RU")))
@@ -70,7 +54,7 @@ extension Collection where Element == Candidate {
 @MainActor @Observable
 final class Model {
     var page: Page = .overview
-    var volume = Volume()
+    var volume = Volume.startup()
     var findings = Findings()
     var cacheSummary: [Candidate]?
     var apps: [Application] = []
@@ -78,18 +62,16 @@ final class Model {
     var query = ""
     var selected = Set<String>()
     var history: [Receipt] = []
-    var root: URL?
-    var trail: [URL] = []
-    var scan: Scan?
-    var progress = 0
-    var largest = false
-    var busy = false
+    let disk = DiskSession()
+    private var loading = false
+    var busy: Bool { page == .disk ? disk.busy : loading }
+    var problem: String? { page == .disk ? disk.problem : loadingError }
     var changing = false
     var confirmation = false
     var clearHistory = false
     var message: String?
     var status: String?
-    var problem: String?
+    private var loadingError: String?
     private var work: Task<Void, Never>?
     private let inventory = Inventory()
     private let resources = Resources()
@@ -109,9 +91,8 @@ final class Model {
     private func start<T: Sendable>(_ operation: @Sendable @escaping () throws -> T,
                                     finish: @escaping (T) -> Void) {
         work?.cancel()
-        busy = true
-        progress = 0
-        problem = nil
+        loading = true
+        loadingError = nil
         work = Task {
             let job = Task.detached(priority: .userInitiated, operation: operation)
             do {
@@ -119,38 +100,44 @@ final class Model {
                     try await job.value
                 } onCancel: { job.cancel() }
                 guard !Task.isCancelled else { return }
-                busy = false
+                loading = false
                 finish(value)
             } catch {
                 guard !Task.isCancelled else { return }
-                busy = false
-                problem = error.localizedDescription
+                loading = false
+                loadingError = error.localizedDescription
             }
         }
     }
 
     func stop() {
         guard !changing else { return }
+        if page == .disk { disk.stop() }
+        else { stopLoading() }
+    }
+
+    private func stopLoading() {
         work?.cancel()
-        busy = false
-        problem = nil
+        loading = false
+        loadingError = nil
     }
 
     func navigate(_ destination: Page) {
         guard !changing else { return }
-        stop()
+        guard page != destination else { return }
+        stopLoading()
         page = destination
         current = nil
         query = ""
         status = nil
         selected = []
         findings = Findings()
-        if page != .disk || (root != nil && scan == nil) { reload() }
+        if page != .disk { reload() }
     }
 
     func reload() {
         guard !changing else { return }
-        volume = Volume()
+        volume = Volume.startup()
         selected = []
         findings = Findings()
         switch page {
@@ -160,7 +147,7 @@ final class Model {
                 self.findings = result
             }
         case .disk:
-            if let root { analyze(root) }
+            disk.refresh()
         case .applications:
             let previous = current
             current = nil
@@ -181,23 +168,7 @@ final class Model {
     func analyze(_ url: URL, newRoot: Bool = false) {
         guard !changing else { return }
         if page != .disk { navigate(.disk) }
-        if newRoot { trail = [] }
-        else if let root, root != url { trail.append(root) }
-        root = url
-        largest = false
-        scan = nil
-        let update: ProgressSink = { [weak self] value in
-            Task { @MainActor in
-                if self?.root == url && self?.page == .disk { self?.progress = value }
-            }
-        }
-        start({ try DiskScanner().measure(url, progress: update) }) { self.scan = $0 }
-    }
-
-    func goBack() {
-        guard let last = trail.popLast() else { return }
-        root = nil
-        analyze(last)
+        disk.analyze(url, newRoot: newRoot)
     }
 
     func chooseFolder() {

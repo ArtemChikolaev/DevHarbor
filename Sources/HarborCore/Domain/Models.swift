@@ -19,6 +19,7 @@ package struct Scan: Sendable {
     package var bytes: Int64 = 0
     package var count = 0
     package var skipped = 0
+    package var duplicateClones = 0
     var newestModification: Int = 0
     var hasOpenFiles = false
     var mixedOwnership = false

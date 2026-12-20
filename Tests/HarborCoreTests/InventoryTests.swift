@@ -221,3 +221,30 @@ final class Sandbox {
     #expect(output.failures.isEmpty)
     #expect(output.receipts.count == 2)
 }
+
+@Test func apfsClonesCountOnceButIndependentFilesAndModifiedCopiesRemain() throws {
+    let box = try Sandbox()
+    let root = box.home.appending(path: "clones")
+    let original = try box.file("clones/a/original", size: 131072)
+    let other = try box.file("clones/b/independent", size: 131072)
+    let copy = root.appending(path: "b/copy")
+    let another = root.appending(path: "a/another")
+    guard clonefile(original.path, copy.path, 0) == 0 else {
+        if errno != ENOTSUP { Issue.record("clonefile failed: \(errno)") }
+        return
+    }
+    try #require(clonefile(copy.path, another.path, 0) == 0)
+    try FileManager.default.linkItem(at: original, to: root.appending(path: "a/hardlink"))
+    let disk = DiskScanner()
+    let first = try disk.measure(root)
+    let expected = try disk.size(original).bytes + disk.size(other).bytes
+    #expect(first.bytes == expected)
+    #expect(first.children.reduce(0) { $0 + $1.bytes } == expected)
+    #expect(first.duplicateClones == 2 && first.largest.count == 2)
+    #expect(try disk.measure(root.appending(path: "b")).bytes == expected)
+    try Data(repeating: 7, count: 65536).write(to: another)
+    let modified = try disk.measure(root)
+    let updated = try disk.size(another).bytes
+    #expect(modified.bytes == expected + updated)
+    #expect(modified.duplicateClones == 1 && modified.largest.count == 3)
+}

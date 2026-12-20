@@ -21,6 +21,7 @@ package struct DiskScanner: Measuring {
         var scan = Scan()
         let owner = getuid()
         var links = Set<ino_t>()
+        var clones = CloneAccounting()
         var threshold: Int64 = 0
         var latest: [Int] = []
         while let node = fts_read(tree) {
@@ -57,6 +58,12 @@ package struct DiskScanner: Measuring {
             if level > 0 { latest[level - 1] = max(latest[level - 1], modified) }
             else { scan.newestModification = modified }
             if !folder && info.st_nlink > 1 && !links.insert(info.st_ino).inserted { continue }
+            // Cleanup checks need the full tree and its independent size. Only the disk
+            // report attributes a shared stream to the first occurrence in this scan.
+            if details, !folder, info.st_blocks > 0, clones.alreadyCounted(item.fts_path) {
+                scan.duplicateClones += 1
+                continue
+            }
             let bytes = folder ? Int64(item.fts_number) : info.st_blocks * 512
             if item.fts_level == 0 {
                 scan.bytes = bytes

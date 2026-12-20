@@ -31,7 +31,12 @@ struct DiskView: View {
                         Label("Данные устарели", systemImage: "clock.arrow.circlepath").foregroundStyle(.orange)
                             .help("После очистки или возврата файлов нажмите «Обновить».")
                     }
-                    if let scan = model.disk.scan { Text(scan.bytes.size).font(.title2.bold()) }
+                    if root.path == dataVolume.path, model.volume.capacity > 0 {
+                        Text("Занято \(model.volume.used.size) из \(model.volume.capacity.size)")
+                            .font(.headline).help("Занято на диске Mac по данным macOS, включая системный том.")
+                    } else if let scan = model.disk.scan {
+                        Text(scan.bytes.size).font(.title2.bold())
+                    }
                 }
             }
             if model.busy {
@@ -54,6 +59,16 @@ struct DiskView: View {
         @Bindable var disk = model.disk
         let entries = (model.disk.largest ? scan.largest : scan.children).filter { model.age.matches($0.activity) }
         return VStack(spacing: 14) {
+            if disk.root?.path == dataVolume.path || scan.duplicateClones > 0 {
+                HStack {
+                    Text("По доступным файлам ≈ \(scan.bytes.size)").fontWeight(.medium)
+                    Spacer()
+                    if scan.duplicateClones > 0 {
+                        Label("Повторных копий APFS: \(scan.duplicateClones)", systemImage: "doc.on.doc")
+                    }
+                }.font(.callout).foregroundStyle(.secondary)
+                    .help("Доли рассчитаны по доступным файлам. Полные клоны учтены один раз в пределах сканирования. Частично общие блоки, снимки и системные данные влияют на точность.")
+            }
             if !model.disk.largest && scan.bytes > 0 {
                 GeometryReader { geo in
                     HStack(spacing: 0) {

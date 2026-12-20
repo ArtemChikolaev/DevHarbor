@@ -487,8 +487,31 @@ struct Review: View {
 
     var body: some View {
         let picked = model.chosen
+        if let item = picked.first, case .runtime(let target) = item.operation {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Удалить среду \(item.title)?").font(.title.bold())
+                Text("Сборка \(target.build)  •  Образ \(item.bytes?.size ?? "—")").font(.headline)
+                Text("Связанных устройств  •  \(target.deviceIDs.count)")
+                Text("Без этой среды симуляторы этой версии не запустятся. DevHarbor не удаляет их данные. Для повторной установки понадобится доступная версия в Xcode.")
+                Text("Образ будет удалён без Корзины. Отменить действие нельзя.").foregroundStyle(.orange)
+                HStack {
+                    Spacer()
+                    Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Удалить среду", role: .destructive) {
+                        dismiss()
+                        model.perform()
+                    }.buttonStyle(.borderedProminent).tint(.red).disabled(picked.count != 1)
+                }.controlSize(.large)
+            }.fixedSize(horizontal: false, vertical: true).padding(26).frame(width: 490)
+            .onDisappear { model.selected = [] }
+        } else {
+            standardReview(picked)
+        }
+    }
+
+    private func standardReview(_ picked: [Candidate]) -> some View {
         let permanent = picked.first?.risk == .permanent
-        VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 18) {
             Text(permanent ? "Удалить безвозвратно?" : "Переместить в Корзину?")
                 .font(.title.bold())
             Text("Объектов • \(picked.count)    Оценка • \(picked.total.size)").font(.headline)

@@ -34,6 +34,9 @@ package struct Cleanup: Sendable {
                          record: (@Sendable (Receipt) throws -> Void)? = nil,
                          systemMove: (@Sendable (URL, Identity) async throws -> URL)? = nil,
                          isRunning: @Sendable (Application) -> Bool = { _ in false }) async -> Outcome {
+        if items.count > 1, items.contains(where: { if case .runtime = $0.operation { return true }; return false }) {
+            return Outcome(failure: "Подтвердите удаление каждой среды отдельно.")
+        }
         let ids = Set(items.map(\.id))
         guard ids.count == items.count, !items.contains(where: { item in
             guard let url = item.url else { return false }
@@ -86,8 +89,7 @@ package struct Cleanup: Sendable {
                     }
                     identity = key
                 } else {
-                    attempted = true
-                    try resources.delete(item)
+                    try resources.delete(item) { attempted = true }
                     destination = nil
                     identity = nil
                 }

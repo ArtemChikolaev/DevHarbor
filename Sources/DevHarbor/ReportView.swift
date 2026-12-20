@@ -20,8 +20,15 @@ extension CleanupReport {
         return "\(result) • \(completed) из \(rows.count)"
     }
 
+    var estimate: String {
+        guard rows.first?.permanent == true else { return "В Корзину ≈ " + trashedBytes.size }
+        let removed = rows.filter { $0.state == .removed }
+        guard !removed.isEmpty, removed.allSatisfy({ $0.bytes != nil }) else { return "Без Корзины" }
+        return "Удалено ≈ " + removed.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }.size
+    }
+
     var details: String {
-        var lines = [title, date.formatted(), summary, "Оценка переноса в Корзину • \(trashedBytes.size)"]
+        var lines = [title, date.formatted(), summary, estimate]
         if let freeDelta {
             lines.append("Изменение свободного места • " + (freeDelta < 0 ? "−" : "+") + Int64(clamping: freeDelta.magnitude).size)
         }
@@ -43,10 +50,10 @@ struct ReportView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(report.title).font(.title2.bold())
             Text(report.summary).foregroundStyle(report.success ? Color.teal : .orange).font(.headline)
-            Text(report.date.formatted() + " • В Корзину ≈ " + report.trashedBytes.size)
+            Text(report.date.formatted() + " • " + report.estimate)
             if let delta = report.freeDelta {
                 Text("Свободное место на Mac • " + (delta < 0 ? "−" : "+") + Int64(clamping: delta.magnitude).size)
-                Text("Оценка зависит от других процессов, снимков APFS и общих блоков. Файлы в Корзине занимают место.")
+                Text("Оценка зависит от других процессов, снимков APFS и общих блоков.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             List {

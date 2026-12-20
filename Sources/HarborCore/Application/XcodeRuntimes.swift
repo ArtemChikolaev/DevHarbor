@@ -1,5 +1,12 @@
 import Foundation
 
+package struct RuntimeTarget: Equatable, Sendable {
+    package let image: UUID
+    let profile: String
+    package let build: String
+    package let deviceIDs: Set<String>
+}
+
 package struct RuntimeReport: Sendable {
     package struct Group: Identifiable, Sendable {
         package var id: String { identifier + ":" + build }
@@ -9,6 +16,7 @@ package struct RuntimeReport: Sendable {
         package let bytes: Int64?
         package let status: String
         package let devices: [Candidate]
+        package let removal: Candidate?
     }
 
     package let developer: String?
@@ -24,6 +32,11 @@ package struct RuntimeReport: Sendable {
     }
     struct Profiles: Decodable { let runtimes: [Profile] }
     struct Image: Decodable {
+        let identifier: String?
+        let deletable: Bool?
+        let path: String?
+        let parentImagePath: String?
+        let runtimeBundlePath: String?
         let runtimeIdentifier: String?
         let build: String?
         let sizeBytes: Int64?
@@ -34,8 +47,13 @@ package struct RuntimeReport: Sendable {
 
 package extension Resources {
     func runtimeReport() throws -> RuntimeReport {
-        let devices = try simulators(includingActive: true)
-        var notes = devices.notes
+        let select = Process()
+        select.executableURL = URL(filePath: "/usr/bin/xcode-select")
+        select.arguments = ["-p"]
+        let developer = (try? LocalCommands.output(select)).map {
+            String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var notes: [String] = []
         var profiles: [RuntimeReport.Profile] = []
         var images: [RuntimeReport.Image] = []
         do {
@@ -46,12 +64,14 @@ package extension Resources {
             notes.append("Профили Xcode • " + error.localizedDescription)
         }
         do {
-            let data = try cli.run(.simulator, ["runtime", "list", "-j"])
-            images = Array(try JSONDecoder().decode([String: RuntimeReport.Image].self, from: data).values)
+            images = try runtimeImages()
         } catch {
             try Task.checkCancellation()
             notes.append("Размеры сред недоступны • " + error.localizedDescription)
         }
+        // Read device state last. simctl would otherwise shut down a booted device on delete.
+        let devices = try simulators(includingActive: true)
+        notes += devices.notes
         let index = Dictionary(grouping: devices.items) { $0.runtimeID ?? "" }
         var groups: [RuntimeReport.Group] = []
         let ids = Set(profiles.map(\.identifier) + images.compactMap(\.runtimeIdentifier)).union(index.keys)
@@ -62,7 +82,9 @@ package extension Resources {
             let active = matching.filter(\.isAvailable)
             let selected = active.count == 1 ? active[0].buildversion : (builds.count == 1 ? builds.first : nil)
             let linked = index[id] ?? []
-            let fallback = (id.components(separatedBy: ".").last ?? id).replacingOccurrences(of: "-", with: " ")
+            let parts = (id.components(separatedBy: ".").last ?? id).split(separator: "-")
+            let fallback = [String(parts.first ?? ""), parts.dropFirst().joined(separator: ".")]
+                .filter { !$0.isEmpty }.joined(separator: " ")
             for build in builds {
                 let profile = matching.first { $0.buildversion == build }
                 let exact = disks.filter { $0.build == build }
@@ -73,22 +95,65 @@ package extension Resources {
                 if let version = image?.version, let platform = name.split(separator: " ").first {
                     name = "\(platform) \(version)"
                 }
+                let devices = selected == build ? linked : []
+                var removal: Candidate?
+                if let image, let uuid = image.identifier.flatMap(UUID.init(uuidString:)),
+                   images.filter({ $0.identifier?.uppercased() == uuid.uuidString }).count == 1,
+                   !id.isEmpty, !build.isEmpty, matching.count == 1, disks.count == 1,
+                   profile?.isAvailable == true, image.deletable == true, image.state == "Ready",
+                   let size = image.sizeBytes, size > 0, notes.isEmpty {
+                    let target = RuntimeTarget(image: uuid, profile: id, build: build, deviceIDs: Set(devices.map(\.id)))
+                    let paths = [image.path, image.parentImagePath, image.runtimeBundlePath]
+                        .compactMap { $0 }.map { URL(filePath: $0) } + devices.flatMap(\.managedPaths)
+                    let blocked = devices.contains { $0.blockedReason != nil || $0.missingRuntime }
+                    let reason = devices.contains { $0.blockedReason == "Запущен" } ?
+                        "Остановите симулятор" : "Проверьте устройства"
+                    removal = Candidate(title: name, subtitle: "Сборка " + build, icon: "shippingbox.fill",
+                                        bytes: size, risk: .permanent, operation: .runtime(target),
+                                        managedPaths: paths.sorted { $0.path < $1.path },
+                                        blockedReason: blocked ? reason : nil)
+                }
                 groups.append(.init(identifier: id, name: name, build: build,
-                                    bytes: image?.sizeBytes, status: status, devices: selected == build ? linked : []))
+                                    bytes: image?.sizeBytes, status: status, devices: devices, removal: removal))
             }
             if selected == nil && !linked.isEmpty {
                 groups.append(.init(identifier: id, name: fallback, build: "—", bytes: nil,
-                                    status: builds.isEmpty ? "Среда не найдена" : "Сборка не определена", devices: linked))
+                                    status: builds.isEmpty ? "Среда не найдена" : "Сборка не определена", devices: linked, removal: nil))
             }
-        }
-        let select = Process()
-        select.executableURL = URL(filePath: "/usr/bin/xcode-select")
-        select.arguments = ["-p"]
-        let developer = (try? LocalCommands.output(select)).map {
-            String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return RuntimeReport(developer: developer, groups: groups.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedDescending
         }, notes: notes)
+    }
+}
+
+extension Resources {
+    private func runtimeImages() throws -> [RuntimeReport.Image] {
+        let data = try cli.run(.simulator, ["runtime", "list", "-j"])
+        let images = try JSONDecoder().decode([String: RuntimeReport.Image].self, from: data)
+        guard images.allSatisfy({ key, image in
+            guard let identifier = image.identifier else { return true }
+            return key.uppercased() == identifier.uppercased()
+        }) else { throw HarborError("Идентификаторы образов Xcode не совпадают.") }
+        return Array(images.values)
+    }
+
+    func deleteRuntime(_ item: Candidate, willDelete: () -> Void) throws {
+        let report = try runtimeReport()
+        guard case .runtime(let target) = item.operation, item.blockedReason == nil,
+              let current = report.groups.compactMap(\.removal).first(where: { $0.operation == item.operation }),
+              current.blockedReason == nil, current.title == item.title, current.bytes == item.bytes,
+              current.managedPaths == item.managedPaths else {
+            throw HarborError("Среда или устройства изменились. Проверьте список и завершите работу симуляторов.")
+        }
+        willDelete()
+        _ = try cli.run(.simulator, ["runtime", "delete", target.image.uuidString])
+        let images = try runtimeImages()
+        guard images.allSatisfy({ image in
+            guard let id = image.identifier.flatMap(UUID.init(uuidString:)) else { return false }
+            return id != target.image
+        }) else {
+            throw HarborError("Xcode пока не подтвердил удаление среды. Позже обновите список.")
+        }
     }
 }

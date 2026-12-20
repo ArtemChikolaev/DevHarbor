@@ -40,3 +40,26 @@ import Testing
     model.selectedRuntime = nil
     #expect(model.visibleResources.count == 2 && model.selected.count == 1)
 }
+
+@MainActor
+@Test func runtimeReviewUsesOnlyTheRequestedUnblockedImage() {
+    let model = Model()
+    model.page = .xcode
+    let items = ["A","B","C"].map { build in
+        let target = RuntimeTarget(image: UUID(), profile: "iOS", build: build, deviceIDs: [])
+        return Candidate(title: "iOS", subtitle: build, icon: "", bytes: 42, risk: .permanent,
+                         operation: .runtime(target), blockedReason: build == "C" ? "Booted" : nil)
+    }
+    model.findings.items = items
+    model.reviewRuntime(items[2].id)
+    #expect(!model.confirmation)
+    model.selected = [items[0].id]
+    model.reviewRuntime(items[1].id)
+    #expect(model.confirmation && model.chosen.map(\.id) == [items[1].id])
+    #expect(!XcodePane.caches.includes(items[1]))
+    var report = CleanupReport(model.chosen, title: "Xcode")
+    var outcome = Outcome()
+    outcome.completedIDs = [items[1].id]
+    report.finish(outcome)
+    #expect(report.estimate.contains("42") && !report.details.contains("В Корзину"))
+}

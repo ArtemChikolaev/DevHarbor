@@ -207,8 +207,10 @@ package struct Resources: Sendable {
         return lstat(url.path, &info) == -1 && errno == ENOENT
     }
 
-    func delete(_ item: Candidate) throws {
+    func delete(_ item: Candidate, willDelete: () -> Void = {}) throws {
         switch item.operation {
+        case .runtime:
+            try deleteRuntime(item, willDelete: willDelete)
         case .simulator(let uuid):
             guard try apple(matching: uuid).contains(where: {
                 $0.operation == item.operation && $0.activity == item.activity && $0.blockedReason == nil &&
@@ -216,6 +218,7 @@ package struct Resources: Sendable {
             }) else {
                 throw HarborError("Симулятор запущен или больше не доступен.")
             }
+            willDelete()
             _ = try cli.run(.simulator, ["delete", uuid.uuidString])
             let data = try cli.run(.simulator, ["list", "devices", "-j"])
             guard try !JSONDecoder().decode(Devices.self, from: data).devices.values.contains(where: {
@@ -229,6 +232,7 @@ package struct Resources: Sendable {
                   current.bytes == item.bytes else {
                 throw HarborError("AVD изменился, запущен или недоступен. Обновите список.")
             }
+            willDelete()
             _ = try cli.run(.android, ["delete", "avd", "-n", name])
             let base = home.appending(path: ".android/avd")
             guard try !deviceNames().contains(name),
@@ -237,6 +241,7 @@ package struct Resources: Sendable {
                 throw HarborError("Не удалось подтвердить удаление AVD. Проверьте Android Studio и обновите список.")
             }
         case .sdk(let id):
+            willDelete()
             try sdk.uninstall(item, id: id)
         case .image(let id):
             guard item.blockedReason == nil, try docker(summary: false).items.contains(where: {
@@ -244,6 +249,7 @@ package struct Resources: Sendable {
             }) else {
                 throw HarborError("Список образов изменился.")
             }
+            willDelete()
             _ = try cli.run(.docker, ["image", "rm", "--no-prune", id])
             guard try !listedImages().contains(where: { $0.ID == id }) else {
                 throw HarborError("Docker не подтвердил удаление образа. Обновите список.")

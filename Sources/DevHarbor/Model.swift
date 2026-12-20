@@ -100,6 +100,14 @@ final class Model {
     var selectedRuntime: String? { didSet { filtersChanged() } }
     var androidPane: AndroidPane = .all { didSet { filtersChanged() } }
 
+    func reviewRuntime(_ id: String) {
+        guard page == .xcode, xcodePane == .runtimes, !busy, !changing, !confirmation,
+              rulesError == nil, visibleResources.contains(where: { $0.id == id && $0.blockedReason == nil })
+        else { return }
+        selected = [id]
+        confirmation = true
+    }
+
     func showDevices(_ identifier: String) {
         navigate(.simulators)
         selectedRuntime = identifier
@@ -241,7 +249,7 @@ final class Model {
         case .docker: return "Удаление образов Docker"
         case .projects: return "Очистка сборок проектов"
         case .flutter: return "Очистка Flutter и Dart"
-        case .xcode: return "Очистка Xcode"
+        case .xcode: return xcodePane == .runtimes ? "Удаление среды Xcode" : "Очистка Xcode"
         case .tools: return "Очистка инструментов разработки"
         case .caches: return "Очистка кэшей и сборок"
         case .junk:
@@ -314,7 +322,7 @@ final class Model {
     }
 
     func loadIfNeeded() {
-        let needsRefresh = (page == .history || page == .leftovers || (page == .xcode && xcodePane == .runtimes)) && session.stale
+        let needsRefresh = (page == .history || page == .leftovers || page == .simulators || (page == .xcode && xcodePane == .runtimes)) && session.stale
         if page != .disk && (!session.started || needsRefresh) { reload() }
     }
 
@@ -342,7 +350,12 @@ final class Model {
             target.start({ [inventory] in try inventory.tools() }) { target.publish($0) }
         case .xcode where xcodePane == .runtimes:
             runtimeReport = nil
-            target.start({ [resources] in try resources.runtimeReport() }) { self.runtimeReport = $0 }
+            target.start({ [resources] in try resources.runtimeReport() }) { report in
+                self.runtimeReport = report
+                var results = Findings()
+                results.items = report.groups.compactMap(\.removal)
+                target.publish(results)
+            }
         case .overview, .caches, .xcode:
             cacheSummary = nil
             target.start({ [inventory] in try inventory.caches() }) { result in
@@ -540,6 +553,12 @@ final class Model {
             self.status = report.summary
             if !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
             self.selected = []
+            if self.page == .xcode && self.xcodePane == .runtimes {
+                let devices = self.session(for: .simulators)
+                if devices.busy { devices.stop() }
+                devices.stale = true
+                self.reload()
+            }
         }
     }
 

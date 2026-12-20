@@ -33,6 +33,8 @@ struct ResourceDetails: View {
                             if info.tags > 1 { Text("Проверьте теги в Docker. Принудительное удаление отключено.") }
                             if info.containers > 0 { Text("Образ нужен контейнерам, в том числе остановленным.") }
                         } else { Text("Проверьте связи и размеры командой docker system df -v.") }
+                    case .runtime(let target):
+                        LabeledContent("Связанные устройства", value: String(target.deviceIDs.count))
                     case .simulator:
                         Text("Удаление устройства затрагивает его данные. Сама среда выполнения останется в Xcode.")
                     case .android(let name):

@@ -9,7 +9,8 @@ enum XcodePane: String, CaseIterable {
 
     func includes(_ item: Candidate) -> Bool {
         switch self {
-        case .runtimes: false
+        case .runtimes:
+            if case .runtime = item.operation { true } else { false }
         case .archives: item.xcodeKind == .archive
         case .support: item.xcodeKind == .support
         case .caches: item.xcodeKind == nil && (item.id.contains("/Developer/Xcode/") ||
@@ -87,7 +88,8 @@ private struct RuntimeView: View {
                 Placeholder(icon: "iphone", title: "Нет сведений о средах", detail: "Проверьте установку Xcode и выбор Command Line Tools.")
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    // There are few groups. Lazy height estimates can loop when several expand during scrolling.
+                    VStack(spacing: 0) {
                         ForEach(report.groups) { group in
                             row(group)
                             Divider()
@@ -95,7 +97,7 @@ private struct RuntimeView: View {
                     }.padding(.horizontal, 14)
                 }.panel()
             }
-            Text("Размеры по данным simctl. Неизвестные размеры в сумму не входят. Для удаления среды используйте Xcode.")
+            Text("При удалении среды данные устройств не учитываются в оценке. Устройствами можно управлять отдельно.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -110,23 +112,39 @@ private struct RuntimeView: View {
     private func row(_ group: RuntimeReport.Group) -> some View {
         let open = expanded.contains(group.id)
         return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right").frame(width: 12)
-                    Glyph(name: "shippingbox.fill", color: .indigo)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(group.name).font(.headline)
-                        Text(group.build + " • " + group.status).font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 14) {
+                Button {
+                    if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right").frame(width: 12)
+                        Glyph(name: "shippingbox.fill", color: .indigo)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.name).font(.headline)
+                            Text(group.build + " • " + group.status).font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("Среда • " + (group.bytes?.size ?? "—")).fontWeight(.medium)
+                            Text("Устройства • \(group.devices.count) • " + (group.devices.allSatisfy { $0.bytes != nil } ? group.devices.total.size : "—")).foregroundStyle(.secondary)
+                        }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if let id = group.removal?.id, let item = model.visibleResources.first(where: { $0.id == id }) {
+                    if let reason = item.blockedReason {
+                        Text(reason).foregroundStyle(.secondary).font(.callout)
+                    } else {
+                        Button(role: .destructive) { model.reviewRuntime(id) } label: {
+                            Label("Удалить…", systemImage: "trash")
+                        }
+                        .accessibilityLabel("Удалить среду " + group.name)
+                        .help("Удалить только среду " + group.name)
                     }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text("Среда • " + (group.bytes?.size ?? "—")).fontWeight(.medium)
-                        Text("Устройства • \(group.devices.count) • \(group.devices.total.size)").foregroundStyle(.secondary)
-                    }
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+                } else if group.build != "—" {
+                    Text("Только в Xcode").font(.callout).foregroundStyle(.secondary)
+                        .help("Не удалось подтвердить возможность безопасного удаления через simctl.")
+                }
+            }
             if open {
                 if group.devices.isEmpty { Text("Нет привязанных устройств").foregroundStyle(.secondary) }
                 else {

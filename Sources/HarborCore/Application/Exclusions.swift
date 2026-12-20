@@ -82,6 +82,7 @@ package struct ExclusionPolicy: Sendable {
     package func excludes(_ item: Candidate, app: Application? = nil) -> Bool {
         if let app, bundles.contains(app.bundleID.lowercased()) { return true }
         if let group = item.junk?.rawValue ?? item.cacheGroup, categories.contains(group) { return true }
+        if case .runtime(let target) = item.operation, !resources.isDisjoint(with: target.deviceIDs) { return true }
         if resources.contains(item.id) { return true }
         if paths.isEmpty && bundles.isEmpty { return false }
         return item.url.map(matches) == true || item.managedPaths.contains(where: matches)

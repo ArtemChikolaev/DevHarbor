@@ -109,6 +109,7 @@ package enum Risk: String, Sendable {
 package enum Operation: Sendable, Equatable {
     case trash(URL, Identity)
     case simulator(UUID)
+    case runtime(RuntimeTarget)
     case android(String)
     case sdk(String)
     case image(String)
@@ -154,6 +155,7 @@ package struct Candidate: Identifiable, Sendable {
     package var id: String {
         switch operation {
         case .trash(let url, _): return url.path
+        case .runtime(let target): return "runtime:" + target.image.uuidString
         case .simulator(let uuid): return uuid.uuidString
         case .android(let name): return "avd:" + name
         case .sdk(let id): return "sdk:" + id

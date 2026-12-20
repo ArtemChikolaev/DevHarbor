@@ -1,0 +1,48 @@
+import Foundation
+import Testing
+@testable import HarborCore
+@testable import DevHarbor
+
+@MainActor
+@Test func filtersNeverDeleteHiddenOrBlockedItems() {
+    let model = Model()
+    model.page = .simulators
+    let old = Activity(Date(timeIntervalSinceNow: -100 * 86400), source: .launch)
+    model.findings.items = [
+        Candidate(title: "Phone", subtitle: "iOS", icon: "", bytes: 42, risk: .permanent,
+                  operation: .simulator(UUID()), activity: old, missingRuntime: true),
+        Candidate(title: "Tablet", subtitle: "iOS", icon: "", bytes: 54, risk: .permanent,
+                  operation: .simulator(UUID()), activity: Activity(Date(), source: .launch)),
+        Candidate(title: "Locked", subtitle: "Android", icon: "", bytes: 78, risk: .permanent,
+                  operation: .android("Locked"), activity: old, blockedReason: "Busy")
+    ]
+    model.selectVisible { _ in true }
+    #expect(model.chosen.count == 2)
+    model.missingOnly = true
+    #expect(model.chosen.map(\.title) == ["Phone"])
+    model.missingOnly = false
+    model.age = .recent
+    #expect(model.selected.isEmpty)
+    model.selectVisible { _ in true }
+    #expect(model.chosen.map(\.title) == ["Tablet"])
+    model.query = "Phone"
+    #expect(model.selected.isEmpty)
+    model.age = .all
+    model.selectVisible { $0.isStaleDevice() }
+    #expect(model.chosen.map(\.title) == ["Phone"])
+    #expect(model.actionTitle == "Удалить…")
+}
+
+@MainActor
+@Test func changingAppFilterClearsDetails() {
+    let model = Model()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Example.app"), name: "Example", bundleName: nil,
+                          bundleID: "test.example", version: "1", activity: Activity(Date(), source: .usage))
+    model.apps = [app]
+    model.current = app
+    model.selected = [app.id]
+    #expect(model.actionTitle == "Удалить приложение…")
+    model.age = .old
+    #expect(model.current == nil && model.selected.isEmpty)
+}

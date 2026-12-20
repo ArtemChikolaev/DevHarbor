@@ -1,4 +1,5 @@
 import Foundation
+import CoreServices
 
 package struct Inventory: Sendable {
     private let home: URL
@@ -19,6 +20,7 @@ package struct Inventory: Sendable {
         let title: String
         let note: String
         let icon: String
+        var group: String?
         var risk: Risk = .cache
 
         init(_ path: String, _ title: String, _ note: String, _ icon: String, _ risk: Risk = .cache) {
@@ -31,35 +33,44 @@ package struct Inventory: Sendable {
     }
 
     private static let rules = [
-        Rule("Library/Developer/Xcode/DerivedData", "Xcode · Derived Data", "Индексы и результаты сборки", "hammer.fill"),
-        Rule("Library/Developer/Xcode/iOS DeviceSupport", "Xcode · Device Support", "Символы отладки устройств", "iphone", .data),
-        Rule("Library/Developer/Xcode/Archives", "Xcode · Архивы", "Сборки и dSYM могут быть уникальны", "archivebox.fill", .data),
-        Rule("Library/Caches/com.apple.dt.Xcode", "Xcode", "Временные файлы IDE", "hammer.fill"),
-        Rule("Library/Caches/org.swift.swiftpm", "Swift Package Manager", "Кэш пакетов Swift", "swift"),
-        Rule("Library/Logs/CoreSimulator", "Simulator · Логи", "Журналы симуляторов", "iphone"),
-        Rule("Library/Caches/Homebrew", "Homebrew", "Загруженные пакеты", "shippingbox.fill"),
-        Rule("Library/Caches/pip", "Python · pip", "Кэш пакетов и файлов wheel", "shippingbox.fill"),
-        Rule("Library/Caches/uv", "Python · uv", "Кэш пакетов и сборок", "shippingbox.fill"),
-        Rule("Library/Caches/Yarn", "Yarn", "Кэш зависимостей", "shippingbox.fill"),
-        Rule(".npm/_cacache", "Node.js · npm", "Кэш загруженных пакетов", "cube.fill"),
-        Rule(".npm/_logs", "Node.js · Логи", "Журналы npm", "doc.text.fill"),
-        Rule("Library/Caches/go-build", "Go", "Результаты сборки", "hammer.fill"),
-        Rule(".cargo/registry/cache", "Rust · Cargo", "Архивы пакетов", "shippingbox.fill"),
-        Rule(".gradle/caches", "Gradle", "Кэш сборок и зависимостей", "square.stack.3d.up.fill", .data),
-        Rule(".gradle/wrapper/dists", "Gradle · Дистрибутивы", "Версии Gradle для проектов", "shippingbox.fill", .data),
-        Rule("Library/Caches/CocoaPods", "CocoaPods", "Загруженные зависимости", "cube.fill"),
-        Rule("Library/Caches/JetBrains", "JetBrains", "Индексы и локальная история IDE", "terminal.fill", .data),
-        Rule("Library/Logs/JetBrains", "JetBrains · Логи", "Журналы IDE", "doc.text.fill"),
-        Rule("Library/Caches/Google/AndroidStudio", "Android Studio", "Временные файлы IDE", "terminal.fill", .data),
-        Rule("Library/Application Support/Code/Cache", "VS Code", "Временные файлы редактора", "chevron.left.forwardslash.chevron.right"),
-        Rule("Library/Application Support/Code/CachedExtensionVSIXs", "VS Code · Расширения", "Загруженные архивы", "puzzlepiece.extension.fill")
+        Rule("Library/Developer/Xcode/DerivedData", "Xcode · Derived Data", "Индексы пересоздадутся при следующей сборке", "hammer.fill"),
+        Rule("Library/Developer/Xcode/iOS DeviceSupport", "Xcode · Device Support", "Символы нужны для отладки старых устройств", "iphone", .data),
+        Rule("Library/Developer/Xcode/Archives", "Xcode · Архивы", "Можно потерять сборку и её dSYM", "archivebox.fill", .data),
+        Rule("Library/Caches/com.apple.dt.Xcode", "Xcode", "IDE пересоздаст кэш при запуске", "hammer.fill"),
+        Rule("Library/Caches/org.swift.swiftpm", "Swift Package Manager", "SwiftPM может повторно скачать пакеты", "swift"),
+        Rule("Library/Logs/CoreSimulator", "Simulator · Логи", "Исчезнут журналы для диагностики", "iphone"),
+        Rule("Library/Caches/Homebrew", "Homebrew", "Пакеты придётся скачать заново", "shippingbox.fill"),
+        Rule("Library/Caches/pip", "Python · pip", "pip заново скачает пакеты или соберёт wheel", "shippingbox.fill"),
+        Rule("Library/Caches/uv", "Python · uv", "uv повторно скачает или соберёт пакеты", "shippingbox.fill"),
+        Rule("Library/Caches/Yarn", "Yarn", "Yarn может заново скачать зависимости", "shippingbox.fill"),
+        Rule(".npm/_cacache", "Node.js · npm", "npm может повторно скачать пакеты", "cube.fill"),
+        Rule(".npm/_logs", "Node.js · Логи", "Исчезнет история ошибок npm", "doc.text.fill"),
+        Rule("Library/Caches/go-build", "Go", "Следующая сборка Go займёт больше времени", "hammer.fill"),
+        Rule(".cargo/registry/cache", "Rust · Cargo", "Cargo потребуется сеть для загрузки пакетов", "shippingbox.fill"),
+        Rule(".gradle/caches", "Gradle", "Сборка без сети может перестать работать", "square.stack.3d.up.fill", .data),
+        Rule(".gradle/wrapper/dists", "Gradle · Дистрибутивы", "Gradle Wrapper заново скачает дистрибутивы", "shippingbox.fill", .data),
+        Rule("Library/Caches/CocoaPods", "CocoaPods", "CocoaPods заново загрузит зависимости", "cube.fill"),
+        Rule("Library/Caches/JetBrains", "JetBrains", "Можно потерять локальную историю IDE", "terminal.fill", .data),
+        Rule("Library/Logs/JetBrains", "JetBrains · Логи", "Исчезнут журналы для диагностики", "doc.text.fill"),
+        Rule("Library/Caches/Google/AndroidStudio", "Android Studio", "IDE пересоздаст кэш при запуске", "terminal.fill", .data),
+        Rule("Library/Application Support/Code/Cache", "VS Code", "Редактор пересоздаст временные файлы", "chevron.left.forwardslash.chevron.right"),
+        Rule("Library/Application Support/Code/CachedExtensionVSIXs", "VS Code · Расширения", "Удалятся архивы VSIX, установленные расширения останутся", "puzzlepiece.extension.fill")
+    ]
+
+    private static let splitPaths: Set<String> = [
+        "Library/Application Support/Code/CachedExtensionVSIXs",
+        "Library/Developer/Xcode/DerivedData", ".gradle/wrapper/dists"
     ]
 
     static func knownCache(_ url: URL, home: URL) -> Bool {
-        rules.contains { home.appending(path: $0.path).path == url.path }
+        rules.contains { rule in
+            let root = home.appending(path: rule.path).path
+            return root == url.path || (splitPaths.contains(rule.path) && root == url.deletingLastPathComponent().path)
+        }
     }
 
-    private func collect(_ rules: [Rule], includeEmpty: Bool = false) throws -> Findings {
+    private func collect(_ rules: [Rule], includeEmpty: Bool = false, open: OpenFiles? = nil) throws -> Findings {
+        let scanner: any Measuring = open.map { DiskScanner(checking: $0) } ?? meter
         var result = Findings()
         var seen = Set<Identity>()
         for rule in rules {
@@ -70,11 +81,14 @@ package struct Inventory: Sendable {
             do {
                 let key = try trash.identity(url)
                 guard seen.insert(key).inserted else { continue }
-                let scan = try meter.size(url)
+                let scan = try scanner.size(url)
                 guard scan.skipped == 0 else { throw HarborError("Часть файлов недоступна.") }
                 if scan.bytes > 0 || includeEmpty {
                     result.items.append(Candidate(title: rule.title, subtitle: rule.note, icon: rule.icon,
-                                                  bytes: scan.bytes, risk: rule.risk, operation: .trash(url, key)))
+                                                  bytes: scan.bytes, risk: rule.risk, operation: .trash(url, key),
+                                                  activity: .modified(scan.newestModification),
+                                                  cacheGroup: rule.group, blockedReason: scan.hasOpenFiles ? "Используется" :
+                                                    (scan.mixedOwnership || scan.containsRepository ? "Есть чужие файлы или Git" : nil)))
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -86,7 +100,46 @@ package struct Inventory: Sendable {
         return result
     }
 
-    package func caches() throws -> Findings { try collect(Self.rules) }
+    package func caches() throws -> Findings {
+        var rules: [Rule] = []
+        var notes: [String] = []
+        for rule in Self.rules {
+            let folder = home.appending(path: rule.path)
+            guard Self.splitPaths.contains(rule.path) else { rules.append(rule); continue }
+            guard (try? trash.identity(folder)) != nil,
+                  let files = try? FileManager.default.contentsOfDirectory(
+                    at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles
+                  ) else {
+                if FileManager.default.fileExists(atPath: folder.path) {
+                    notes.append("Пропущено \(folder.lastPathComponent) • ссылка или нет доступа.")
+                }
+                continue
+            }
+            for file in files {
+                let name = file.lastPathComponent
+                let directory = (try? file.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory
+                if rule.path.hasSuffix("CachedExtensionVSIXs") {
+                    guard directory == false, !name.hasSuffix(".json") else { continue }
+                } else if directory != true { continue }
+                var item = Rule(rule.path + "/" + name, name, rule.note, rule.icon, rule.risk)
+                item.group = rule.title
+                rules.append(item)
+            }
+        }
+        var result = try collect(rules, open: OpenFiles())
+        result.notes += notes
+        return result
+    }
+
+    func isCache(_ url: URL) -> Bool { Self.knownCache(url, home: home) }
+
+    func checkCache(_ item: Candidate, at url: URL, open: OpenFiles) throws {
+        let scan = try DiskScanner(checking: open).size(url)
+        guard !scan.hasOpenFiles, !scan.mixedOwnership, !scan.containsRepository, scan.skipped == 0,
+              scan.bytes == item.bytes, Activity.modified(scan.newestModification) == item.activity else {
+            throw HarborError("Содержимое изменилось или используется. Обновите список.")
+        }
+    }
 
     package func applications() throws -> [Application] {
         var apps: [Application] = []
@@ -125,9 +178,15 @@ package struct Inventory: Sendable {
               id.lowercased() != "com.artemchikolaev.devharbor", url.path != Bundle.main.bundleURL.path
         else { throw HarborError("Выберите стороннее приложение из /Applications или ~/Applications.") }
         _ = try trash.identity(url)
+        let lastUse = MDItemCreate(nil, url.path as CFString).flatMap {
+            MDItemCopyAttribute($0, kMDItemLastUsedDate) as? Date
+        }
+        let activity = lastUse.map { Activity($0, source: .usage) }
+            ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                .map { Activity($0, source: .modified) }
         return Application(url: url, name: url.deletingPathExtension().lastPathComponent,
                            bundleName: plist["CFBundleName"] as? String,
-                           bundleID: id, version: plist["CFBundleShortVersionString"] as? String ?? "")
+                           bundleID: id, version: plist["CFBundleShortVersionString"] as? String ?? "", activity: activity)
     }
 
     package func related(to app: Application, sharedID: Bool) throws -> Findings {
@@ -136,7 +195,8 @@ package struct Inventory: Sendable {
         let size = try meter.size(app.url)
         guard size.skipped == 0 else { throw HarborError("Нет доступа к части пакета.") }
         let bundle = Candidate(title: app.url.lastPathComponent, subtitle: "Пакет приложения",
-                               icon: "app.dashed", bytes: size.bytes, risk: .data, operation: .trash(app.url, key))
+                               icon: "app.dashed", bytes: size.bytes, risk: .data, operation: .trash(app.url, key),
+                               activity: app.activity)
         var result = Findings()
         if sharedID {
             result.notes.append("Есть другие копии с этим идентификатором. Общие данные исключены.")

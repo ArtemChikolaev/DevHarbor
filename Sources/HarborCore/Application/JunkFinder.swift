@@ -168,7 +168,7 @@ package struct JunkFinder: Sendable {
         guard let kind = item.junk, let url = item.url,
               kind != .projects || Self.isProjectOutput(url),
               let current = try candidate(url: url, kind: kind, now: now, open: open ?? OpenFiles()),
-              item.operation == current.operation, item.bytes == current.bytes else {
+              item.operation == current.operation, item.bytes == current.bytes, item.activity == current.activity else {
             throw HarborError("Объект изменился или используется. Обновите результаты.")
         }
     }
@@ -179,17 +179,21 @@ package struct JunkFinder: Sendable {
         guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
               info.st_mtimespec.tv_sec <= cutoff, !open.contains(info), let id = try? trash.identity(url) else { return nil }
         let bytes: Int64
+        var modified = info.st_mtimespec.tv_sec
         if kind.folder {
             guard info.st_mode & S_IFMT == S_IFDIR,
-                  let scan = try? DiskScanner(excluding: open).size(url), scan.skipped == 0, !scan.mixedOwnership,
+                  let scan = try? DiskScanner(checking: open).size(url), scan.skipped == 0,
+                  !scan.hasOpenFiles, !scan.mixedOwnership,
                   !scan.containsRepository, scan.newestModification <= cutoff else { return nil }
             bytes = scan.bytes
+            modified = scan.newestModification
         } else {
             guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
             bytes = info.st_blocks * 512
         }
         guard bytes > 0 else { return nil }
         return Candidate(title: url.lastPathComponent, subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
-                         icon: kind.symbol, bytes: bytes, risk: kind.risk, operation: .trash(url, id), junk: kind)
+                         icon: kind.symbol, bytes: bytes, risk: kind.risk, operation: .trash(url, id), junk: kind,
+                         activity: .modified(modified))
     }
 }

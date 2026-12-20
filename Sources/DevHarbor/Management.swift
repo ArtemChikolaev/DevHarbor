@@ -9,13 +9,7 @@ struct ApplicationsView: View {
             VStack(spacing: 12) {
                 TextField("Поиск по имени или ID", text: $model.query)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
-                        .onChange(of: model.query) {
-                            if let current = model.current, !model.filteredApps.contains(current) {
-                                model.stop()
-                                model.current = nil
-                                model.selected = []
-                            }
-                        }
+                AgePicker(selection: $model.age)
                 ScrollView {
                     LazyVStack(spacing: 3) {
                         ForEach(model.filteredApps) { app in
@@ -23,7 +17,11 @@ struct ApplicationsView: View {
                                 HStack(spacing: 8) {
                                     Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path))
                                         .resizable().frame(width: 31, height: 31)
-                                    Text(app.name).lineLimit(1)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(app.name).lineLimit(1)
+                                        Text(app.activity.activityLabel).font(.caption).foregroundStyle(.secondary)
+                                            .help(app.activity.activityDetail)
+                                    }
                                     Spacer(minLength: 0)
                                 }.padding(6).contentShape(Rectangle())
                                     .background(model.current == app ? Color.accentColor.opacity(0.14) : .clear,
@@ -61,7 +59,8 @@ struct ApplicationsView: View {
 struct FindingsView: View {
     @Bindable var model: Model
     @State private var expanded = Set<JunkKind>()
-    private var items: [Candidate] { permanent ? model.visibleResources : model.findings.items }
+    @State private var cacheGroups = Set<String>()
+    private var items: [Candidate] { model.visibleResources }
     private var permanent: Bool { model.page == .docker || model.page == .simulators }
 
     var body: some View {
@@ -95,17 +94,22 @@ struct FindingsView: View {
                         }.frame(maxHeight: 80)
                     }.foregroundStyle(.secondary)
                 }
-                if permanent && !model.findings.items.isEmpty {
+                if model.page != .applications && !model.findings.items.isEmpty {
                     HStack {
-                        TextField("Поиск по названию, версии или ID", text: $model.query)
+                        TextField("Поиск по названию, пути или ID", text: $model.query)
                             .textFieldStyle(.roundedBorder).controlSize(.large)
+                        if model.page == .simulators {
+                            Toggle("Без рантайма", isOn: $model.missingOnly)
+                        }
+                        AgePicker(selection: $model.age)
                         if !model.query.isEmpty {
-                            Button("Сбросить поиск") { model.query = "" }
+                            Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.borderless).help("Сбросить поиск")
                         }
                     }
                 }
                 if items.isEmpty {
-                    Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: "Обновите список для новой проверки.")
+                    Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: model.findings.items.isEmpty ? "Обновите список для новой проверки." : "Измените фильтры или запрос.")
                 } else {
                     if model.page != .applications {
                         HStack {
@@ -114,13 +118,23 @@ struct FindingsView: View {
                             Spacer()
                             if model.page == .junk {
                                 Button("Выбрать временные и логи") {
-                                    model.selected = Set(items.filter { $0.risk == .disposable }.map(\.id))
+                                    model.selectVisible { $0.risk == .disposable }
                                 }.help("Только старые временные файлы, журналы и отчёты о сбоях")
                             }
                             if model.page == .caches {
-                                Button("Выбрать только кэши") {
-                                    model.selected = Set(items.filter { $0.risk == .cache }.map(\.id))
-                                }
+                                Button("Кэши от 30 дней") {
+                                    model.selectVisible { $0.risk == .cache && ($0.activity?.days(at: Date()) ?? 0) >= 30 }
+                                }.help("Только видимые кэши без открытых файлов и изменений за последние 30 дней")
+                                Button("Все кэши") { model.selectVisible { $0.risk == .cache } }
+                                    .help("Все доступные кэши из этого списка, включая недавние")
+                            }
+                            if model.page == .simulators {
+                                Button("Выбрать устаревшие") { model.selectVisible { $0.isStaleDevice() } }
+                                    .disabled(!items.contains { $0.isStaleDevice() })
+                                    .help("Без рантайма или старше 90 дней. Исключены блокировки, неизвестные даты и запуски за последние 30 дней.")
+                            }
+                            if permanent && model.age != .all && model.age != .unknown {
+                                Button("Выбрать видимые") { model.selectVisible { _ in true } }
                             }
                             Button("Снять выбор") { model.selected = [] }.disabled(model.selected.isEmpty)
                         }
@@ -132,6 +146,21 @@ struct FindingsView: View {
                                 ForEach(JunkKind.allCases, id: \.self) { group in
                                     let members = visible.filter { $0.junk == group }
                                     if !members.isEmpty { category(group, members) }
+                                }
+                            } else if model.page == .caches {
+                                ForEach(CacheSection.sections(visible)) { group in
+                                    if group.first.cacheGroup != nil {
+                                        CacheHeader(model: model, group: group, expanded: $cacheGroups)
+                                        if cacheGroups.contains(group.id) {
+                                            ForEach(group.items) { item in
+                                                Divider()
+                                                row(item).padding(.leading, 24)
+                                            }
+                                        }
+                                    } else {
+                                        row(group.first)
+                                    }
+                                    Divider()
                                 }
                             } else {
                                 ForEach(visible) { item in
@@ -198,30 +227,40 @@ struct FindingsView: View {
     private func row(_ item: Candidate) -> some View {
         let color: Color = switch item.risk {
         case .cache, .disposable: .teal
-        case .data: .indigo
+        case .data: model.page == .caches ? .orange : .indigo
         case .possible, .review: .orange
         case .permanent: .orange
         }
+        let badge = item.blockedReason ?? (model.page == .caches
+            ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue)
         return HStack(spacing: 9) {
             Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },
                                              set: { _ in model.toggle(item.id) }))
-                .labelsHidden().toggleStyle(.checkbox)
+                .labelsHidden().toggleStyle(.checkbox).disabled(item.blockedReason != nil)
             Button { model.toggle(item.id) } label: {
                 HStack(spacing: 10) {
                     Glyph(name: item.icon, color: color)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        Text(item.subtitle).font(.callout).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        if item.cacheGroup == nil {
+                            Text(item.subtitle).font(.callout).lineLimit(model.page == .caches ? 2 : 1)
+                                .truncationMode(.middle).foregroundStyle(.secondary)
+                        }
+                        if model.page != .applications {
+                            Text(item.activity.activityLabel).font(.caption)
+                                .foregroundStyle(AgeFilter.old.matches(item.activity) ? Color.orange : .secondary)
+                        }
                     }
                     Spacer(minLength: 2)
-                    Text(item.risk.rawValue).font(.caption.bold()).foregroundStyle(color)
+                    Text(badge).font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
                         .padding(.horizontal, 7).padding(.vertical, 4)
                         .background(color.opacity(0.10), in: Capsule())
                     if let bytes = item.bytes { Text(bytes.size).monospacedDigit().frame(minWidth: 75, alignment: .trailing) }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(item.url?.shortPath ?? item.id)
+            }.buttonStyle(.plain).disabled(item.blockedReason != nil)
+                .help([item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
             if let url = item.url { Reveal(url: url) }
-        }.frame(height: 64)
+        }.padding(.vertical, model.page == .applications ? 14 : 11)
     }
 }
 
@@ -239,11 +278,12 @@ struct Review: View {
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(model.chosen) { item in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title).fontWeight(.semibold)
-                            if item.risk == .permanent { Text(item.subtitle).font(.callout) }
+                            if item.junk == nil { Text(item.subtitle).font(.callout) }
+                            Text(item.activity.activityDetail).font(.caption).foregroundStyle(.secondary)
                             Text(item.url?.shortPath ?? item.id).foregroundStyle(.secondary).textSelection(.enabled)
                             if item.risk == .possible { Text("Совпадение только по имени").foregroundStyle(.orange) }
                         }
@@ -272,15 +312,18 @@ struct HistoryView: View {
             Placeholder(icon: "clock.arrow.circlepath", title: "История пуста",
                         detail: "Здесь появятся выполненные операции и кнопки восстановления.")
         } else {
+            let records = model.history.filter { model.age.matches(Activity($0.date, source: .created)) }
             VStack {
                 HStack {
-                    Text("Операций: \(model.history.count)").foregroundStyle(.secondary)
+                    Text("По дате операции")
+                    AgePicker(selection: $model.age)
+                    Text("• \(records.count)").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Очистить историю…") { model.clearHistory = true }
+                    Button("Очистить всю историю…") { model.clearHistory = true }
                 }.padding(.bottom, 6)
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(model.history) { record in
+                        ForEach(records) { record in
                             HStack {
                                 Glyph(name: record.restored ? "checkmark" : "trash", color: record.restored ? .teal : .blue)
                                 VStack(alignment: .leading, spacing: 3) {
@@ -301,7 +344,7 @@ struct HistoryView: View {
                     }.padding(.horizontal, 16)
                 }.panel()
             }
-            .alert("Очистить историю?", isPresented: $model.clearHistory) {
+            .alert("Очистить всю историю?", isPresented: $model.clearHistory) {
                 Button("Отмена", role: .cancel) {}
                 Button("Очистить", role: .destructive) { model.history = []; model.saveHistory() }
             } message: { Text("Файлы останутся в Корзине. Вернуть их можно будет через Finder.") }

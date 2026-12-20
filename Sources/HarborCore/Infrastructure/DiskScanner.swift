@@ -6,7 +6,7 @@ import Foundation
 package struct DiskScanner: Measuring {
     private let open: OpenFiles?
     package init() { open = nil }
-    init(excluding open: OpenFiles) { self.open = open }
+    init(checking open: OpenFiles) { self.open = open }
 
     package func measure(_ root: URL, details: Bool = true, progress: ProgressSink = { _ in }) throws -> Scan {
         try Task.checkCancellation()
@@ -22,11 +22,15 @@ package struct DiskScanner: Measuring {
         let owner = getuid()
         var links = Set<ino_t>()
         var threshold: Int64 = 0
+        var latest: [Int] = []
         while let node = fts_read(tree) {
             let item = node.pointee
             let kind = Int32(item.fts_info)
             if kind == FTS_D {
                 node.pointee.fts_number = 0
+                let depth = Int(item.fts_level)
+                if latest.count <= depth { latest.append(0) }
+                latest[depth] = 0
                 continue
             }
             scan.count += 1
@@ -42,13 +46,16 @@ package struct DiskScanner: Measuring {
             let folder = kind == FTS_DP
             let info = item.fts_statp.pointee
             if let open {
-                if open.contains(info) { scan.skipped += 1 }
-                scan.newestModification = max(scan.newestModification, info.st_mtimespec.tv_sec)
+                if open.contains(info) { scan.hasOpenFiles = true }
                 if info.st_uid != owner { scan.mixedOwnership = true }
                 if item.fts_namelen == 4 && String(cString: item.fts_path).hasSuffix("/.git") {
                     scan.containsRepository = true
                 }
             }
+            let level = Int(item.fts_level)
+            let modified = max(info.st_mtimespec.tv_sec, folder ? latest[level] : 0)
+            if level > 0 { latest[level - 1] = max(latest[level - 1], modified) }
+            else { scan.newestModification = modified }
             if !folder && info.st_nlink > 1 && !links.insert(info.st_ino).inserted { continue }
             let bytes = folder ? Int64(item.fts_number) : info.st_blocks * 512
             if item.fts_level == 0 {
@@ -60,7 +67,7 @@ package struct DiskScanner: Measuring {
             let large = !folder && bytes > threshold
             if item.fts_level == 1 || large {
                 let url = URL(fileURLWithPath: String(cString: item.fts_path), isDirectory: folder)
-                let entry = Entry(url: url, bytes: bytes, folder: folder)
+                let entry = Entry(url: url, bytes: bytes, folder: folder, activity: .modified(modified))
                 if item.fts_level == 1 { scan.children.append(entry) }
                 if large {
                     scan.largest.append(entry)

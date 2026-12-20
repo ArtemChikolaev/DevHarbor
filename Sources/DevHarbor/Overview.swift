@@ -46,13 +46,13 @@ struct Overview: View {
                             Button("Все") { model.navigate(.caches) }.buttonStyle(.link)
                         }
                         if let summary = model.cacheSummary, !summary.isEmpty {
-                            Text(summary.total.size).font(.system(size: 28, weight: .bold, design: .rounded))
+                            Text(summary.reduce(Int64(0)) { $0 + $1.total }.size).font(.system(size: 28, weight: .bold, design: .rounded))
                             ForEach(Array(summary.prefix(4))) { item in
                                 HStack(spacing: 10) {
-                                    Glyph(name: item.icon, color: item.risk == .cache ? .teal : .indigo)
+                                    Glyph(name: item.first.icon, color: item.first.risk == .cache ? .teal : .indigo)
                                     Text(item.title).lineLimit(1)
                                     Spacer(minLength: 5)
-                                    Text((item.bytes ?? 0).size).foregroundStyle(.secondary).monospacedDigit()
+                                    Text(item.total.size).foregroundStyle(.secondary).monospacedDigit()
                                 }
                             }
                         } else {

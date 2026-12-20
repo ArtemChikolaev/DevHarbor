@@ -37,15 +37,20 @@ package struct Cleanup: Sendable {
         var openFiles: OpenFiles?
         for item in items {
             do {
+                if let reason = item.blockedReason { throw HarborError(reason) }
                 if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
                 let destination: URL?
                 let identity: Identity?
                 if case .trash(let url, let key) = item.operation {
-                    if item.junk != nil {
+                    if item.junk != nil || inventory.isCache(url) {
                         if openFiles == nil || (openFiles?.created.duration(to: .now) ?? .zero) > .seconds(3) {
                             openFiles = try OpenFiles()
                         }
-                        try JunkFinder().revalidate(item, open: openFiles)
+                        if item.junk != nil {
+                            try JunkFinder().revalidate(item, open: openFiles)
+                        } else if let openFiles {
+                            try inventory.checkCache(item, at: url, open: openFiles)
+                        }
                     }
                     destination = try trash.move(url, expected: key)
                     identity = key

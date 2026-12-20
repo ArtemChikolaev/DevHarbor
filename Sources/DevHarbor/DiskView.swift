@@ -48,7 +48,7 @@ struct DiskView: View {
 
     private func contents(_ scan: Scan) -> some View {
         @Bindable var disk = model.disk
-        let entries = model.disk.largest ? scan.largest : scan.children
+        let entries = (model.disk.largest ? scan.largest : scan.children).filter { model.age.matches($0.activity) }
         return VStack(spacing: 14) {
             if !model.disk.largest && scan.bytes > 0 {
                 GeometryReader { geo in
@@ -68,6 +68,7 @@ struct DiskView: View {
                     Text("Содержимое").tag(false)
                     Text("Топ-50 файлов").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                AgePicker(selection: $model.age)
                 Spacer()
                 Text("Объектов: \(max(0, scan.count - 1))").foregroundStyle(.secondary)
                 if scan.skipped > 0 {
@@ -98,6 +99,8 @@ struct DiskView: View {
                                             }
                                         }
                                         Spacer()
+                                        Text(entry.activity.activityLabel).font(.callout).foregroundStyle(.secondary)
+                                            .help(entry.activity.activityDetail)
                                         Text(ratio.formatted(.percent.precision(.fractionLength(1))))
                                             .foregroundStyle(.secondary)
                                         Text(entry.bytes.size).fontWeight(.medium).frame(width: 105, alignment: .trailing)

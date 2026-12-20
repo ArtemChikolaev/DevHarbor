@@ -19,6 +19,7 @@ package struct Resources: Sendable {
             let udid: UUID
             let dataPathSize: Int64?
             let isAvailable: Bool?
+            let lastBootedAt: String?
         }
         let devices: [String: [Device]]
     }
@@ -31,11 +32,26 @@ package struct Resources: Sendable {
             let system = [String(parts.first ?? ""), parts.dropFirst().joined(separator: ".")].joined(separator: " ")
             return devices.filter { $0.state == "Shutdown" }.map { device in
                 let state = device.isAvailable == false ? " • нет рантайма" : ""
+                let folder = home.appending(path: "Library/Developer/CoreSimulator/Devices/\(device.udid.uuidString)/data")
+                let activity = device.lastBootedAt.flatMap(Self.timestamp).map { Activity($0, source: .launch) }
+                    ?? Self.modified(folder).map { Activity($0, source: .bootUnknown) }
                 return Candidate(title: device.name, subtitle: system + state,
                                  icon: "iphone", bytes: device.dataPathSize,
-                                 risk: .permanent, operation: .simulator(device.udid))
+                                 risk: .permanent, operation: .simulator(device.udid),
+                                 activity: activity, missingRuntime: device.isAvailable == false)
             }
         }
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+
+    private static func timestamp(_ text: String) -> Date? {
+        let iso = ISO8601DateFormatter()
+        if let date = iso.date(from: text) { return date }
+        iso.formatOptions.insert(.withFractionalSeconds)
+        return iso.date(from: text)
     }
 
     private func android(measure: Bool) throws -> Findings {
@@ -55,13 +71,18 @@ package struct Resources: Sendable {
                 result.notes.append("\(name) • нестандартный путь AVD или нет доступа.")
                 continue
             }
-            if files.contains(where: { $0.hasSuffix(".lock") }) {
+            let locked = files.contains(where: { $0.hasSuffix(".lock") })
+            if locked && !measure { continue }
+            if locked {
                 result.notes.append("\(name) • есть файлы блокировки. Проверьте устройство в Android Studio.")
-                continue
             }
+            let boot = Self.modified(url.appending(path: "bootcompleted.ini"))
+            let activity = boot.map { Activity($0, source: .launch) }
+                ?? Self.modified(url).map { Activity($0, source: .modified) }
             result.items.append(Candidate(title: name, subtitle: "Android • AVD", icon: "smartphone",
                                           bytes: measure ? try meter.size(url).bytes : nil,
-                                          risk: .permanent, operation: .android(name)))
+                                          risk: .permanent, operation: .android(name),
+                                          activity: activity, blockedReason: locked ? "Блокировка AVD" : nil))
         }
         return result
     }
@@ -90,19 +111,25 @@ package struct Resources: Sendable {
         let Repository: String
         let Tag: String
         let Size: String
+        let CreatedAt: String?
     }
 
     package func docker() throws -> Findings {
         let data = try cli.run(.docker, ["image", "ls", "--no-trunc", "--format", "{{json .}}"])
         let images = try data.split(separator: 10).map { try JSONDecoder().decode(Image.self, from: Data($0)) }
         var result = Findings()
+        let timestamp = DateFormatter()
+        timestamp.locale = Locale(identifier: "en_US_POSIX")
+        timestamp.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
         for (id, matching) in Dictionary(grouping: images, by: \.ID) {
             guard id.range(of: #"^sha256:[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
                   let first = matching.first else { continue }
             let names = matching.map { $0.Repository == "<none>" ? "Без тега" : "\($0.Repository):\($0.Tag)" }
+            let created = first.CreatedAt.flatMap { timestamp.date(from: String($0.prefix(25))) }
             result.items.append(Candidate(title: names.sorted().joined(separator: ", "),
                                           subtitle: "\(first.Size) • \(id.prefix(19))", icon: "shippingbox.fill",
-                                          bytes: nil, risk: .permanent, operation: .image(id)))
+                                          bytes: nil, risk: .permanent, operation: .image(id),
+                                          activity: created.map { Activity($0, source: .created) }))
         }
         result.items.sort { $0.title < $1.title }
         return result
@@ -111,12 +138,12 @@ package struct Resources: Sendable {
     func delete(_ item: Candidate) throws {
         switch item.operation {
         case .simulator(let uuid):
-            guard try apple().contains(where: { $0.operation == item.operation }) else {
+            guard try apple().contains(where: { $0.operation == item.operation && $0.activity == item.activity && $0.missingRuntime == item.missingRuntime }) else {
                 throw HarborError("Симулятор запущен или больше не доступен.")
             }
             _ = try cli.run(.simulator, ["delete", uuid.uuidString])
         case .android(let name):
-            guard try android(measure: false).items.contains(where: { $0.operation == item.operation }) else {
+            guard try android(measure: false).items.contains(where: { $0.operation == item.operation && $0.activity == item.activity }) else {
                 throw HarborError("AVD запущен или больше не доступен.")
             }
             _ = try cli.run(.android, ["delete", "avd", "-n", name])

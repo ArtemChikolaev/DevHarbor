@@ -9,6 +9,7 @@ package struct Entry: Identifiable, Sendable {
     package let url: URL
     package let bytes: Int64
     package let folder: Bool
+    package var activity: Activity? = nil
     package var id: String { url.path }
 }
 
@@ -19,6 +20,7 @@ package struct Scan: Sendable {
     package var count = 0
     package var skipped = 0
     var newestModification: Int = 0
+    var hasOpenFiles = false
     var mixedOwnership = false
     var containsRepository = false
 }
@@ -47,7 +49,15 @@ package struct Application: Sendable, Identifiable, Hashable {
     let bundleName: String?
     package let bundleID: String
     package let version: String
+    package var activity: Activity? = nil
     package var id: String { url.path }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.bundleName == rhs.bundleName && lhs.bundleID == rhs.bundleID &&
+            lhs.version == rhs.version && lhs.name == rhs.name
+    }
+
+    package func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 package enum Risk: String, Sendable {
@@ -74,6 +84,10 @@ package struct Candidate: Identifiable, Sendable {
     package let risk: Risk
     package let operation: Operation
     package var junk: JunkKind? = nil
+    package var activity: Activity? = nil
+    package var cacheGroup: String? = nil
+    package var missingRuntime = false
+    package var blockedReason: String? = nil
     package var url: URL? {
         if case .trash(let url, _) = operation { return url }
         return nil

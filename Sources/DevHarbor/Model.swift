@@ -32,9 +32,9 @@ enum Page: String, CaseIterable, Identifiable {
         case .junk: "Временные файлы, старые журналы, кэши и следы сборок"
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
-        case .simulators: "Выключенные устройства Xcode и Android Studio"
-        case .docker: "Локальные образы Docker • слои могут использоваться совместно"
-        case .applications: "Сторонние приложения и связанные файлы текущего пользователя"
+        case .simulators: "Устаревшие • нет рантайма или прошло больше 90 дней"
+        case .docker: "По дате создания образа • слои могут использоваться совместно"
+        case .applications: "Сторонние приложения и связанные файлы"
         case .history: "Восстановление доступно до очистки Корзины"
         }
     }
@@ -61,22 +61,39 @@ final class Model {
     var projectFolder: URL?
     var volume = Volume.startup()
     var findings = Findings()
-    var cacheSummary: [Candidate]?
+    var cacheSummary: [CacheSection]?
     var apps: [Application] = []
     var current: Application?
-    var query = "" {
-        didSet {
-            if page == .simulators || page == .docker {
-                selected.formIntersection(visibleResources.map(\.id))
+    var age = AgeFilter.all { didSet { filtersChanged() } }
+    var missingOnly = false { didSet { filtersChanged() } }
+    var query = "" { didSet { filtersChanged() } }
+
+    private func filtersChanged() {
+        if page == .applications {
+            if let current, !filteredApps.contains(current) {
+                stopLoading()
+                self.current = nil
+                findings = Findings()
+                selected = []
             }
+        } else if !selected.isEmpty {
+            selected.formIntersection(visibleResources.filter { $0.blockedReason == nil }.map(\.id))
         }
     }
+
     var visibleResources: [Candidate] {
-        guard !query.isEmpty else { return findings.items }
-        return findings.items.filter {
-            [$0.title, $0.subtitle, $0.id].contains { $0.localizedCaseInsensitiveContains(query) }
+        guard page != .applications else { return findings.items }
+        let now = Date()
+        return findings.items.filter { item in
+            age.matches(item.activity, now: now) && (!missingOnly || item.missingRuntime) &&
+            (query.isEmpty || [item.title, item.subtitle, item.id, item.cacheGroup ?? ""].contains { $0.localizedCaseInsensitiveContains(query) })
         }
     }
+
+    func selectVisible(where include: (Candidate) -> Bool) {
+        selected = Set(visibleResources.filter { $0.blockedReason == nil && include($0) }.map(\.id))
+    }
+
     var actionTitle: String {
         switch page {
         case .applications where current.map({ selected.contains($0.id) }) == true: "Удалить приложение…"
@@ -97,17 +114,19 @@ final class Model {
     var status: String?
     private var loadingError: String?
     private var work: Task<Void, Never>?
-    private let inventory = Inventory()
+    private let inventory: Inventory
     private let resources = Resources()
-    private let journal = Journal()
+    private let journal: Journal
 
-    var chosen: [Candidate] { findings.items.filter { selected.contains($0.id) } }
+    var chosen: [Candidate] { visibleResources.filter { $0.blockedReason == nil && selected.contains($0.id) } }
     var filteredApps: [Application] {
-        apps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-            $0.bundleID.localizedCaseInsensitiveContains(query) }
+        apps.filter { age.matches($0.activity) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
+            $0.bundleID.localizedCaseInsensitiveContains(query)) }
     }
 
-    init() {
+    init(inventory: Inventory = Inventory(), journal: Journal = Journal()) {
+        self.inventory = inventory
+        self.journal = journal
         do { history = try journal.load() }
         catch { message = error.localizedDescription }
     }
@@ -153,6 +172,8 @@ final class Model {
         page = destination
         current = nil
         query = ""
+        age = .all
+        missingOnly = false
         status = nil
         selected = []
         findings = Findings()
@@ -167,7 +188,7 @@ final class Model {
         switch page {
         case .overview, .caches:
             start({ [inventory] in try inventory.caches() }) { result in
-                self.cacheSummary = result.items
+                self.cacheSummary = CacheSection.sections(result.items)
                 self.findings = result
             }
         case .junk:
@@ -181,7 +202,7 @@ final class Model {
             current = nil
             start({ [inventory] in try inventory.applications() }) { list in
                 self.apps = list
-                if let previous, list.contains(previous) { self.inspect(previous) }
+                if let previous, let updated = self.filteredApps.first(where: { $0.id == previous.id }) { self.inspect(updated) }
             }
         case .docker:
             start({ [resources] in try resources.docker() }) { self.findings = $0 }
@@ -235,6 +256,8 @@ final class Model {
             do {
                 let app = try inventory.application(at: url)
                 page = .applications
+                age = .all
+                missingOnly = false
                 query = ""
                 current = app
                 reload()
@@ -249,6 +272,7 @@ final class Model {
     }
 
     func toggle(_ id: String) {
+        guard visibleResources.contains(where: { $0.id == id && $0.blockedReason == nil }) else { return }
         if !selected.insert(id).inserted { selected.remove(id) }
     }
 

@@ -38,15 +38,15 @@ package struct Volume: Sendable {
     }
 
     private static func usage(_ url: URL) -> (device: dev_t, bytes: Int64)? {
-        var info = stat()
+        var info = statfs()
         var attributes = attrlist()
         attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
         attributes.volattr = UInt32(ATTR_VOL_INFO) | UInt32(ATTR_VOL_SPACEUSED)
         // getattrlist packs an off_t directly after the 4-byte result length.
         var buffer = [UInt32](repeating: 0, count: 3)
-        guard stat(url.path, &info) == 0, getattrlist(url.path, &attributes, &buffer, 12, 0) == 0,
+        guard statfs(url.path, &info) == 0, getattrlist(url.path, &attributes, &buffer, 12, 0) == 0,
               buffer[0] == 12 else { return nil }
         let bytes = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) }
-        return (info.st_dev, bytes)
+        return (info.f_fsid.val.0, bytes)
     }
 }

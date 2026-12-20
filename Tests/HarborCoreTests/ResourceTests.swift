@@ -10,10 +10,13 @@ private struct FakeCLI: CommandRunning {
 }
 
 @Test func dockerGroupsTagsAndUsesCompleteIdentifierWithoutForce() async throws {
+    let box = try Sandbox()
+    let marker = box.home.appending(path: "removed")
     let id = "sha256:" + String(repeating: "b", count: 64)
     let mock = FakeCLI { tool, args in
         #expect(tool == .docker)
         if args == ["image", "ls", "--no-trunc", "--format", "{{json .}}"] {
+            if FileManager.default.fileExists(atPath: marker.path) { return "" }
             return """
             {"ID":"\(id)","Repository":"demo","Tag":"latest","Size":"24MB","CreatedAt":"2020-03-03 15:43:02 +0000 UTC"}
             {"ID":"\(id)","Repository":"demo","Tag":"v1","Size":"24MB"}
@@ -21,6 +24,7 @@ private struct FakeCLI: CommandRunning {
             """
         }
         #expect(args == ["image", "rm", "--no-prune", id])
+        try Data().write(to: marker)
         return ""
     }
     let resources = Resources(cli: mock)
@@ -47,9 +51,12 @@ private struct FakeCLI: CommandRunning {
 @Test func excludesBootedDevicesAndRechecksShutdown() async throws {
     let id = UUID()
     let booted = UUID()
+    let box = try Sandbox()
+    let marker = box.home.appending(path: "removed")
     let cli = FakeCLI { tool, args in
         if tool == .android { return "" }
         if args == ["list", "devices", "-j"] {
+            if FileManager.default.fileExists(atPath: marker.path) { return #"{"devices":{}}"# }
             return """
             {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[
             {"name":"Phone","state":"Shutdown","udid":"\(id)","dataPathSize":456,"lastBootedAt":"2022-03-01T04:05:06.010Z"},
@@ -58,6 +65,7 @@ private struct FakeCLI: CommandRunning {
             """
         }
         #expect(args == ["delete", id.uuidString])
+        try Data().write(to: marker)
         return ""
     }
     let resources = Resources(cli: cli)
@@ -76,6 +84,7 @@ private struct FakeCLI: CommandRunning {
     let box = try Sandbox()
     let base = ".android/avd/"
     try box.file(base + "Example.avd/data")
+    try box.file(base + "Example.avd/config.ini")
     let config = try box.file(base + "Example.ini")
     let directory = box.home.appending(path: base + "Example.avd")
     try "path=\(directory.path)\n".write(to: config, atomically: true, encoding: .utf8)
@@ -87,7 +96,8 @@ private struct FakeCLI: CommandRunning {
     }
     let resources = Resources(cli: cli, home: box.home)
     let item = try #require(resources.android().items.first)
-    try resources.delete(item)
+    // A successful exit with the AVD still listed must not count as deletion.
+    #expect(throws: HarborError.self) { try resources.delete(item) }
     try box.file(base + "Example.avd/device.lock")
     #expect(try resources.android().items.first?.blockedReason != nil)
     #expect(throws: HarborError.self) { try resources.delete(item) }
@@ -116,6 +126,7 @@ private struct FakeCLI: CommandRunning {
     let box = try Sandbox()
     let base = ".android/avd/"
     try box.file(base + "Example.avd/bootcompleted.ini")
+    try box.file(base + "Example.avd/config.ini")
     let file = try box.file(base + "Example.ini")
     let config = "path=\(box.home.path)/\(base)Example.avd\n"
     try config.write(to: file, atomically: true, encoding: .utf8)
@@ -163,6 +174,7 @@ private struct FakeCLI: CommandRunning {
         if tool == .android { return "" }
         #expect(tool == .sdk)
         if args == ["--list_installed"] {
+            if !FileManager.default.fileExists(atPath: manifest.path) { return "" }
             return """
             ndk;28.1 | 28.1 | NDK | ndk/28.1
             ndk;28.1 | 28.1 | NDK | ndk/28.1
@@ -192,4 +204,108 @@ private struct FakeCLI: CommandRunning {
         return #"{"devices":{}}"#
     })
     #expect(try engine.simulators().items.isEmpty)
+}
+
+@Test func changedAVDContentsNeverReachDelete() throws {
+    let box = try Sandbox()
+    let base = ".android/avd/Sample.avd"
+    let ini = try box.file(".android/avd/Sample.ini")
+    try "path=\(box.home.appending(path: base).path)\n".write(to: ini, atomically: true, encoding: .utf8)
+    try box.file(base + "/bootcompleted.ini")
+    let config = try box.file(base + "/config.ini")
+    let disk = try box.file(base + "/userdata-qemu.img")
+    let engine = Resources(cli: FakeCLI { tool, args in
+        if tool == .sdk { return "" }
+        #expect(args == ["list", "avd", "-c"])
+        return "Sample\n"
+    }, home: box.home)
+    let original = try #require(engine.android().items.first)
+    try box.file(base + "/userdata-qemu.img", size: 65536)
+    #expect(throws: HarborError.self) { try engine.delete(original) }
+    let resized = try #require(engine.android().items.first)
+    try Data(repeating: 3, count: 8192).write(to: config)
+    #expect(throws: HarborError.self) { try engine.delete(resized) }
+    let updated = try #require(engine.android().items.first)
+    try box.file(base + "/snapshots/current/memory")
+    #expect(throws: HarborError.self) { try engine.delete(updated) }
+    let snapshot = try #require(engine.android().items.first)
+    let handle = try FileHandle(forReadingFrom: disk)
+    defer { try? handle.close() }
+    #expect(throws: HarborError.self) { try engine.delete(snapshot) }
+}
+
+@Test func androidSDKRejectsGitAtDiscovery() throws {
+    let box = try Sandbox()
+    try box.file("Library/Android/sdk/platforms/android-34/package.xml")
+    try box.file("Library/Android/sdk/platforms/android-34/.git/HEAD")
+    let engine = Resources(cli: FakeCLI { tool, _ in
+        tool == .sdk ? "platforms;android-34 | 1 | test | platforms/android-34" : ""
+    }, home: box.home)
+    #expect(try engine.android().items.first?.blockedReason != nil)
+}
+
+@Test func avdSuccessRequiresBothFilesAndRegistrationToDisappear() async throws {
+    let box = try Sandbox()
+    let base = ".android/avd/Phone.avd"
+    let folder = box.home.appending(path: base)
+    let ini = try box.file(".android/avd/Phone.ini")
+    try "path=\(folder.path)\n".write(to: ini, atomically: true, encoding: .utf8)
+    try box.file(base + "/config.ini")
+    try box.file(base + "/snapshots/one/data")
+    let engine = Resources(cli: FakeCLI { tool, args in
+        if tool == .sdk { return "" }
+        if args == ["list", "avd", "-c"] { return Resources.absent(ini) ? "" : "Phone\n" }
+        #expect(args == ["delete", "avd", "-n", "Phone"])
+        try FileManager.default.removeItem(at: ini)
+        try FileManager.default.removeItem(at: folder)
+        return ""
+    }, home: box.home)
+    let item = try #require(engine.android().items.first)
+    let result = await Cleanup(resources: engine).perform([item])
+    #expect(result.failures.isEmpty && result.receipts.count == 1)
+    #expect(Resources.absent(folder) && Resources.absent(ini))
+}
+
+@Test func successfulExitAloneDoesNotProveDeletion() async throws {
+    let id = String(repeating: "a", count: 64)
+    let phone = UUID()
+    let engine = Resources(cli: FakeCLI { tool, args in
+        if tool == .docker && args.starts(with: ["image", "ls"]) {
+            return #"{"ID":"sha256:\#(id)","Repository":"demo","Tag":"v1","Size":"24MB"}"#
+        }
+        if tool == .simulator && args.first == "list" {
+            return #"{"devices":{"iOS-26-5":[{"name":"Phone","state":"Shutdown","udid":"\#(phone)"}]}}"#
+        }
+        return ""
+    })
+    let items = try engine.simulators().items + engine.docker().items
+    try #require(items.count == 2)
+    for item in items {
+        let result = await Cleanup(resources: engine).perform([item])
+        #expect(result.receipts.isEmpty && result.failures.count == 1)
+    }
+}
+
+@Test func avdRequiresUnambiguousConfigurationAndReadableTree() throws {
+    let box = try Sandbox()
+    let base = ".android/avd/Phone.avd"
+    let folder = box.home.appending(path: base)
+    let ini = try box.file(".android/avd/Phone.ini")
+    let path = "path=\(folder.path)\n"
+    try (path + "  path = /other\n").write(to: ini, atomically: true, encoding: .utf8)
+    try box.file(base + "/userdata.img")
+    let engine = Resources(cli: FakeCLI { tool, args in
+        if tool == .sdk { return "" }
+        #expect(args == ["list", "avd", "-c"])
+        return "Phone\n"
+    }, home: box.home)
+    #expect(try engine.android().items.isEmpty)
+    try path.write(to: ini, atomically: true, encoding: .utf8)
+    #expect(try engine.android().items.first?.blockedReason != nil)
+    try box.file(base + "/config.ini")
+    let current = try #require(engine.android().items.first)
+    try #require(current.blockedReason == nil)
+    try FileManager.default.createSymbolicLink(at: folder.appending(path: "link"), withDestinationURL: box.home)
+    #expect(throws: HarborError.self) { try engine.delete(current) }
+    #expect(try engine.android().items.first?.blockedReason != nil)
 }

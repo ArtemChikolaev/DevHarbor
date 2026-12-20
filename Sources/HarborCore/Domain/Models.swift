@@ -14,6 +14,8 @@ package struct Entry: Identifiable, Sendable {
 }
 
 package struct Scan: Sendable {
+    package var isDirectory = false
+    package var activity: Activity? { .modified(newestModification) }
     package var children: [Entry] = []
     package var largest: [Entry] = []
     package var bytes: Int64 = 0
@@ -24,6 +26,39 @@ package struct Scan: Sendable {
     var hasOpenFiles = false
     var mixedOwnership = false
     var containsRepository = false
+    var containsDockerDisk = false
+    var deviceContents: [String: FileState] = [:]
+
+    var cleanupBlock: String? {
+        if containsDockerDisk { return "Диск Docker" }
+        if skipped > 0 { return "Нет доступа" }
+        if hasOpenFiles { return "Используется" }
+        if mixedOwnership || containsRepository { return "Есть чужие файлы или Git" }
+        return nil
+    }
+}
+
+/// Captured only for AVDs. A directory timestamp alone misses writes to nested disk images.
+struct FileState: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let modified: timespec
+    let changed: timespec
+
+    init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
+        size = info.st_size
+        modified = info.st_mtimespec
+        changed = info.st_ctimespec
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size &&
+        lhs.modified.tv_sec == rhs.modified.tv_sec && lhs.modified.tv_nsec == rhs.modified.tv_nsec &&
+        lhs.changed.tv_sec == rhs.changed.tv_sec && lhs.changed.tv_nsec == rhs.changed.tv_nsec
+    }
 }
 
 package typealias ProgressSink = @Sendable (Int) -> Void
@@ -99,6 +134,8 @@ package struct Candidate: Identifiable, Sendable {
     package var activity: Activity? = nil
     package var cacheGroup: String? = nil
     var deviceFiles: [Identity] = []
+    var deviceContents: [String: FileState] = [:]
+    package var includeWithApp = false
     package var missingRuntime = false
     package var blockedReason: String? = nil
     var sdkVersion: String? = nil

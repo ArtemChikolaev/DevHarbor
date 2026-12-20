@@ -59,16 +59,38 @@ enum CachePolicy {
         return networkOnly ? .cache : .review
     }
 
-    static func derivedData(_ root: URL, old: Bool) -> Risk {
+    private static let products = ["Build", "Index.noindex"]
+
+    private static func generatedProject(_ url: URL) -> Bool {
+        url.lastPathComponent.range(of: #"-[a-z]{28}\z"#, options: .regularExpression) != nil
+    }
+
+    static func isProduct(_ url: URL) -> Bool {
+        products.contains(url.lastPathComponent) && generatedProject(url.deletingLastPathComponent())
+    }
+
+    static func isDerived(_ url: URL, home: URL) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        let root = home.appending(path: "Library/Developer/Xcode/DerivedData").path
+        return parent.path == root || (isProduct(url) && parent.deletingLastPathComponent().path == root)
+    }
+
+    /// Never offer a mixed project and its children together. Keep checkouts and unknown siblings intact.
+    static func splitProducts(in root: URL) -> [URL] {
+        guard generatedProject(root), isDirectory(root), derivedData(root) == .review else { return [] }
+        return products.map { root.appending(component: $0) }.filter(isDirectory)
+    }
+
+    static func derivedData(_ root: URL) -> Risk {
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path),
+              !files.contains(where: { $0.lowercased() == "sourcepackages" }) else { return .review }
         let name = root.lastPathComponent
-        if ["ModuleCache.noindex", "SDKStatCaches.noindex", "CompilationCache.noindex"].contains(name) {
+        if isProduct(root) || ["ModuleCache.noindex", "SDKStatCaches.noindex", "CompilationCache.noindex"].contains(name) {
             return .cache
         }
-        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path),
-              !files.contains("SourcePackages") else { return .review }
-        let generated = name.range(of: #"-[a-z]{28}\z"#, options: .regularExpression) != nil &&
+        let generated = generatedProject(root) &&
             Set(files).isSubset(of: ["Build", "Index.noindex", "Logs", "ModuleCache.noindex", "info.plist"]) &&
-            files.contains(where: { $0 == "Build" || $0 == "Index.noindex" })
-        return old || generated ? .cache : .review
+            products.contains(where: { isDirectory(root.appending(component: $0)) })
+        return generated ? .cache : .review
     }
 }

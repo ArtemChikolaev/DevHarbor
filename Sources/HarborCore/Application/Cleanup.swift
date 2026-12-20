@@ -41,7 +41,12 @@ package struct Cleanup: Sendable {
                 let destination: URL?
                 let identity: Identity?
                 if case .trash(let url, let key) = item.operation {
-                    if item.risk == .service {
+                    if item.id == app?.id {
+                        let scan = try DiskScanner().size(url)
+                        guard scan.skipped == 0, !scan.containsDockerDisk, scan.bytes == item.bytes else {
+                            throw HarborError("Содержимое приложения изменилось или защищено. Обновите список.")
+                        }
+                    } else if item.risk == .service {
                         guard let app, Installation.linked(url, to: app) else {
                             throw HarborError("Путь к службе изменился.")
                         }
@@ -50,7 +55,7 @@ package struct Cleanup: Sendable {
                             openFiles = try OpenFiles()
                         }
                         if item.junk != nil {
-                            try JunkFinder().revalidate(item, open: openFiles)
+                            try inventory.revalidateJunk(item, open: openFiles)
                         } else if let openFiles {
                             try inventory.checkContents(item, at: url, open: openFiles)
                         }
@@ -92,12 +97,9 @@ package struct Cleanup: Sendable {
         }
         let related = items.filter { $0.id != app.id }
         guard !related.isEmpty else { return nil }
-        guard let apps = try? inventory.applications(),
-              !apps.contains(where: { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() })
-        else { return "Найдена другая копия приложения. Обновите список." }
-
         // If a related item fails this check, leave the entire selection intact.
         do {
+            if let reason = try inventory.sharedDataBlock(app) { return reason }
             let open = try OpenFiles()
             for item in related {
                 guard let url = item.url, item.blockedReason == nil else { return "\(item.title) недоступен." }

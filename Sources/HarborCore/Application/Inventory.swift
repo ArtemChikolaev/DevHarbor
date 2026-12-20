@@ -6,9 +6,12 @@ package struct Inventory: Sendable {
     private let meter: any Measuring
     private let trash: any Recycling
     private let roots: [URL]
+    private let registeredApps: @Sendable (String) -> [URL]
 
     package init(home: URL = .homeDirectory, meter: any Measuring = DiskScanner(),
-                 trash: any Recycling = Trash(), roots: [URL]? = nil) {
+                 trash: any Recycling = Trash(), roots: [URL]? = nil,
+                 registeredApps: @escaping @Sendable (String) -> [URL] = { _ in [] }) {
+        self.registeredApps = registeredApps
         self.home = home
         self.meter = meter
         self.trash = trash
@@ -22,8 +25,11 @@ package struct Inventory: Sendable {
         let icon: String
         var group: String?
         var risk: Risk = .cache
+        var includeWithApp: Bool
 
-        init(_ path: String, _ title: String, _ note: String, _ icon: String, _ risk: Risk = .cache, group: String? = nil) {
+        init(_ path: String, _ title: String, _ note: String, _ icon: String, _ risk: Risk = .cache,
+             group: String? = nil, includeWithApp: Bool = false) {
+            self.includeWithApp = includeWithApp
             self.path = path
             self.title = title
             self.note = note
@@ -71,10 +77,16 @@ package struct Inventory: Sendable {
     ]
 
     static func knownCache(_ url: URL, home: URL) -> Bool {
-        DeveloperTools.known(url, home: home) || rules.contains { rule in
+        CachePolicy.isDerived(url, home: home) || DeveloperTools.known(url, home: home) || rules.contains { rule in
             let root = home.appending(path: rule.path).path
             return root == url.path || (splitPaths.contains(rule.path) && root == url.deletingLastPathComponent().path)
         }
+    }
+
+    private func cacheProtection(_ url: URL) -> String? {
+        guard url.deletingLastPathComponent().path == home.appending(path: "Library/Caches").path,
+              (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+        return CachePolicy.protection(url)
     }
 
     private func collect(_ rules: [Rule], includeEmpty: Bool = false, open: OpenFiles? = nil) throws -> Findings {
@@ -92,11 +104,18 @@ package struct Inventory: Sendable {
                 let scan = try scanner.size(url)
                 guard scan.skipped == 0 else { throw HarborError("Часть файлов недоступна.") }
                 if scan.bytes > 0 || includeEmpty {
-                    result.items.append(Candidate(title: rule.title, subtitle: rule.note, icon: rule.icon,
-                                                  bytes: scan.bytes, risk: rule.risk, operation: .trash(url, key),
+                    var risk = rule.risk
+                    if CachePolicy.isDerived(url, home: home) { risk = CachePolicy.derivedData(url) }
+                    if rule.includeWithApp && url.deletingLastPathComponent().lastPathComponent == "Caches" {
+                        risk = CachePolicy.application(url)
+                    }
+                    let note = risk == .review && rule.risk == .cache ? "Проверьте содержимое вручную" : rule.note
+                    let include = rule.includeWithApp && risk != .review
+                    result.items.append(Candidate(title: rule.title, subtitle: note, icon: rule.icon,
+                                                  bytes: scan.bytes, risk: risk, operation: .trash(url, key),
                                                   activity: .modified(scan.newestModification),
-                                                  cacheGroup: rule.group, blockedReason: scan.hasOpenFiles ? "Используется" :
-                                                    (scan.mixedOwnership || scan.containsRepository ? "Есть чужие файлы или Git" : nil)))
+                                                  cacheGroup: rule.group, includeWithApp: include,
+                                                  blockedReason: scan.cleanupBlock ?? cacheProtection(url)))
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -140,9 +159,16 @@ package struct Inventory: Sendable {
                 if rule.path.hasSuffix("CachedExtensionVSIXs") {
                     guard directory == false, !name.hasSuffix(".json") else { continue }
                 } else if directory != true { continue }
-                var item = Rule(rule.path + "/" + name, name, rule.note, rule.icon, rule.risk)
-                item.group = rule.title
-                rules.append(item)
+                let products = rule.path.hasSuffix("/DerivedData") ? CachePolicy.splitProducts(in: folder.appending(component: name)) : []
+                if products.isEmpty {
+                    rules.append(Rule(rule.path + "/" + name, name, rule.note, rule.icon, rule.risk, group: rule.title))
+                } else {
+                    for product in products {
+                        let part = product.lastPathComponent
+                        rules.append(Rule(rule.path + "/" + name + "/" + part, name + " · " + part,
+                                          "Исходники и зависимости сохранятся", rule.icon, group: rule.title))
+                    }
+                }
             }
         }
         var result = try collect(rules, open: OpenFiles())
@@ -151,6 +177,10 @@ package struct Inventory: Sendable {
     }
 
     func linkedServices(_ app: Application) -> [URL] { Installation.services(for: app, home: home) }
+
+    func revalidateJunk(_ item: Candidate, open: OpenFiles?) throws {
+        try JunkFinder(home: home).revalidate(item, open: open)
+    }
 
     func isCache(_ url: URL) -> Bool { Self.knownCache(url, home: home) }
 
@@ -162,34 +192,65 @@ package struct Inventory: Sendable {
             throw HarborError(reason)
         }
         let scan = try DiskScanner(checking: open).size(url)
-        guard !scan.hasOpenFiles, !scan.mixedOwnership, !scan.containsRepository, scan.skipped == 0,
+        guard scan.cleanupBlock == nil, cacheProtection(url) == nil,
+              !CachePolicy.isDerived(url, home: home) ||
+                (item.risk == CachePolicy.derivedData(url) && CachePolicy.splitProducts(in: url).isEmpty),
+              !item.includeWithApp || url.deletingLastPathComponent().lastPathComponent != "Caches" ||
+                CachePolicy.application(url) == .cache,
               scan.bytes == item.bytes, Activity.modified(scan.newestModification) == item.activity else {
             throw HarborError("Содержимое изменилось или используется. Обновите список.")
         }
     }
 
-    package func applications() throws -> [Application] {
+    private func scanApplications() throws -> (apps: [Application], incomplete: Bool) {
         var apps: [Application] = []
-        func visit(_ folder: URL, level: Int) throws {
+        var incomplete = false
+        var folders = roots
+        while let folder = folders.popLast() {
+            try Task.checkCancellation()
+            var info = stat()
+            if lstat(folder.path, &info) != 0 && errno == ENOENT { continue }
+            guard (try? trash.identity(folder)) != nil else { incomplete = true; continue }
             let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
             guard let urls = try? FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
-            ) else { return }
+                at: folder, includingPropertiesForKeys: keys
+            ) else { incomplete = true; continue }
             for child in urls {
                 try Task.checkCancellation()
-                guard let values = try? child.resourceValues(forKeys: Set(keys)),
-                      values.isDirectory == true, values.isSymbolicLink != true else { continue }
+                guard let values = try? child.resourceValues(forKeys: Set(keys)) else { incomplete = true; continue }
+                guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
                 // Preserve the root spelling. Directory enumeration can rewrite /var to /private/var.
                 let url = folder.appending(component: child.lastPathComponent, directoryHint: .isDirectory)
                 if url.pathExtension.lowercased() == "app" {
                     if let app = try? application(at: url) { apps.append(app) }
-                } else if level < 2 && values.isPackage != true {
-                    try visit(url, level: level + 1)
+                    else {
+                        let plist = url.appending(path: "Contents/Info.plist").path
+                        if access(plist, R_OK) != 0 && errno != ENOENT { incomplete = true }
+                    }
+                } else if values.isPackage != true {
+                    folders.append(url)
                 }
             }
         }
-        for root in roots { try visit(root, level: 0) }
-        return apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return (apps, incomplete)
+    }
+
+    package func applications() throws -> [Application] {
+        try scanApplications().apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func sharedDataBlock(_ app: Application) throws -> String? {
+        let result = try scanApplications()
+        let key = try trash.identity(app.url)
+        let duplicate = result.apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
+        if duplicate || registeredApps(app.bundleID).contains(where: { url in
+            guard url.isFileURL, !url.pathComponents.contains(".Trash"), !url.pathComponents.contains(".Trashes"),
+                  let other = try? trash.identity(url.resolvingSymlinksInPath()) else { return false }
+            return other != key
+        }) {
+            return "Есть другие копии приложения с этим идентификатором. Общие данные исключены."
+        }
+        return result.incomplete ? "Не все папки приложений доступны. Общие данные исключены." : nil
     }
 
     package func application(at url: URL) throws -> Application {
@@ -223,23 +284,25 @@ package struct Inventory: Sendable {
         guard size.skipped == 0 else { throw HarborError("Нет доступа к части пакета.") }
         let bundle = Candidate(title: app.url.lastPathComponent, subtitle: "Пакет приложения",
                                icon: "app.dashed", bytes: size.bytes, risk: .data, operation: .trash(app.url, key),
-                               activity: app.activity)
+                               activity: app.activity, includeWithApp: true,
+                               blockedReason: size.containsDockerDisk ? "Диск Docker" : nil)
         var result = Findings()
-        if sharedID {
-            result.notes.append("Есть другие копии с этим идентификатором. Общие данные исключены.")
+        let block = try sharedID ? "Есть другие копии с этим идентификатором. Общие данные исключены." : sharedDataBlock(app)
+        if let block {
+            result.notes.append(block)
         } else {
             let id = app.bundleID
             var rules = [
-                Rule("Library/Caches/\(id)", "Кэш", id, "internaldrive.fill"),
+                Rule("Library/Caches/\(id)", "Кэш", id, "internaldrive.fill", includeWithApp: true),
                 Rule("Library/Caches/\(id).ShipIt", "Кэш обновлений", id, "arrow.down.circle.fill"),
-                Rule("Library/Preferences/\(id).plist", "Настройки", id, "slider.horizontal.3", .data),
+                Rule("Library/Preferences/\(id).plist", "Настройки", id, "slider.horizontal.3", .data, includeWithApp: true),
                 Rule("Library/Application Support/\(id)", "Данные приложения", id, "folder.fill", .data),
                 Rule("Library/Containers/\(id)", "Контейнер", "Может содержать документы", "shippingbox.fill", .data),
                 Rule("Library/HTTPStorages/\(id)", "HTTP-хранилище", id, "network", .data),
                 Rule("Library/HTTPStorages/\(id).binarycookies", "Файлы cookie", id, "network", .data),
                 Rule("Library/Cookies/\(id).binarycookies", "Файлы cookie", id, "network", .data),
                 Rule("Library/WebKit/\(id)", "Данные WebKit", id, "globe", .data),
-                Rule("Library/Logs/\(id)", "Журналы", id, "doc.text.fill"),
+                Rule("Library/Logs/\(id)", "Журналы", id, "doc.text.fill", includeWithApp: true),
                 Rule("Library/Saved Application State/\(id).savedState", "Состояние окон", id, "macwindow", .data),
                 Rule("Library/Application Scripts/\(id)", "Сценарии", id, "terminal.fill", .data)
             ]
@@ -265,7 +328,7 @@ package struct Inventory: Sendable {
             }
             result = try collect(rules, includeEmpty: true, open: OpenFiles())
         }
-        for file in sharedID ? [] : linkedServices(app) {
+        for file in block != nil ? [] : linkedServices(app) {
             guard let key = try? trash.identity(file), let size = try? meter.size(file) else { continue }
             result.items.insert(Candidate(title: file.lastPathComponent, subtitle: "Служба может работать до перезагрузки",
                                           icon: "gearshape.2", bytes: size.bytes, risk: .service,

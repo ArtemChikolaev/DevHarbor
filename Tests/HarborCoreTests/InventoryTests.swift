@@ -248,3 +248,116 @@ final class Sandbox {
     #expect(modified.bytes == expected + updated)
     #expect(modified.duplicateClones == 1 && modified.largest.count == 3)
 }
+
+@Test func dockerDiskAndUpdaterAreProtectedAcrossEntryPoints() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Docker", id: "com.docker.docker"))
+    try box.file("Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+    try box.file("Library/Caches/com.docker.docker.ShipIt/updates/state")
+    try box.file("Library/Caches/pip/nested/Docker.raw")
+    let matches = try box.inventory.related(to: app, sharedID: false).items
+    #expect(matches.count == 3)
+    #expect(matches.dropFirst().allSatisfy { $0.blockedReason != nil })
+    let caches = try box.inventory.caches().items
+    #expect(caches.first?.blockedReason != nil)
+    let junk = try JunkFinder(home: box.home, temporary: []).find(downloads: false, project: nil)
+    #expect(!junk.items.contains { $0.blockedReason == nil })
+}
+
+@Test func deepHiddenCopyPreventsDataRemovalEvenAfterSelection() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Notes"))
+    try box.file("Library/Preferences/example.notes.plist")
+    let selection = try box.inventory.related(to: app, sharedID: false).items
+    try box.bundle("one/two/three/.hidden/Other")
+    #expect(try box.inventory.related(to: app, sharedID: false).items.count == 1)
+    let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(selection, app: app)
+    #expect(result.receipts.isEmpty && result.failures.count == 1)
+}
+
+@Test func derivedDataRequiresKnownContentsOnBothPagesAtAnyAge() throws {
+    let box = try Sandbox()
+    let base = "Library/Developer/Xcode/DerivedData/"
+    try box.file(base + "Unknown/notes.txt")
+    try box.file(base + "Mixed/SourcePackages/local")
+    try box.file(base + "ModuleCache.noindex/SourcePackages/local")
+    try box.file(base + "SDKStatCaches.noindex/file")
+    let junk = try JunkFinder(home: box.home, temporary: []).find(downloads: false, project: nil,
+                                                                 now: Date(timeIntervalSinceNow: 120 * 86400))
+    #expect(junk.items.filter(\.safeForJunkSelection).map(\.title) == ["SDKStatCaches.noindex"])
+    let caches = try box.inventory.caches()
+    #expect(caches.items.filter { $0.risk == .cache }.map(\.title) == ["SDKStatCaches.noindex"])
+}
+
+@Test func registeredCopyOutsideRootsBlocksSharedItemsButNotTheBundle() throws {
+    let box = try Sandbox()
+    let main = try box.bundle("Main")
+    let duplicate = try box.bundle("Duplicate")
+    let other = box.home.appending(path: "External.app")
+    try FileManager.default.moveItem(at: duplicate, to: other)
+    let inv = Inventory(home: box.home, roots: [box.apps], registeredApps: { _ in [main, other] })
+    try box.file("Library/Preferences/example.notes.plist")
+    let app = try inv.application(at: main)
+    #expect(try inv.related(to: app, sharedID: false).items.map(\.id) == [main.path])
+    try FileManager.default.removeItem(at: other)
+    #expect(try inv.related(to: app, sharedID: false).items.count == 2)
+}
+
+@Test func appPresetDoesNotIncludeContainersDatabasesOrNamedMatches() throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Notes"))
+    for path in ["Library/Preferences/example.notes.plist", "Library/Caches/example.notes/Cache.db",
+                 "Library/Logs/example.notes/test.log", "Library/Application Support/Notes/file",
+                 "Library/Application Support/example.notes/important.db",
+                 "Library/Containers/example.notes/Data/Documents/personal",
+                 "Library/HTTPStorages/example.notes/db"] { try box.file(path) }
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    #expect(items.count == 8)
+    #expect(Set(items.filter(\.includeWithApp).map(\.title)) == ["Notes.app", "Настройки", "Журналы", "Кэш"])
+}
+
+@Test func newlyAppearedDockerDiskBlocksWholeUninstallAndDataOnly() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Docker", id: "com.docker.docker"))
+    let file = try box.file("Library/Containers/com.docker.docker/Data/temporary")
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    try #require(items.count == 2 && items.allSatisfy { $0.blockedReason == nil })
+    try FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appending(path: "Docker.raw"))
+    let cleanup = Cleanup(trash: RejectedMove(), inventory: box.inventory)
+    for selected in [items, Array(items.dropFirst())] {
+        let result = await cleanup.perform(selected, app: app)
+        #expect(result.receipts.isEmpty && result.failures.count == 1)
+    }
+}
+
+@Test func mixedDerivedDataOffersOnlyBuildAndIndexOnBothPages() throws {
+    let box = try Sandbox()
+    let base = "Library/Developer/Xcode/DerivedData/App-abcdefghijklmnopqrstuvwxyzab/"
+    let junk = JunkFinder(home: box.home, temporary: [])
+    try box.file(base + "Build/result")
+    let original = try #require(box.inventory.caches().items.first)
+    try box.file(base + "SourcePackages/repo/.git/HEAD")
+    try box.file(base + "Index.noindex/file")
+    try box.file(base + "notes.txt")
+    let caches = try box.inventory.caches().items
+    let matches = try junk.find(downloads: false, project: nil).items
+    #expect(Set(caches.map(\.id)) == Set(matches.map(\.id)))
+    #expect(Set(caches.compactMap { $0.url?.lastPathComponent }) == ["Build", "Index.noindex"])
+    #expect(matches.allSatisfy { $0.safeForJunkSelection })
+    let open = try OpenFiles()
+    #expect(throws: HarborError.self) { try box.inventory.checkContents(original, at: original.url!, open: open) }
+    for item in caches { try box.inventory.checkContents(item, at: item.url!, open: open) }
+    for item in matches { try junk.revalidate(item, open: open) }
+}
+
+@Test func unreadableSearchRootDoesNotAuthorizeSharedData() throws {
+    let box = try Sandbox()
+    let inaccessible = box.home.appending(path: "Unverified")
+    try FileManager.default.createSymbolicLink(at: inaccessible, withDestinationURL: box.home)
+    let inv = Inventory(home: box.home, roots: [box.apps, inaccessible])
+    let app = try inv.application(at: box.bundle("Notes"))
+    try box.file("Library/Preferences/example.notes.plist")
+    let result = try inv.related(to: app, sharedID: false)
+    #expect(result.items.map(\.id) == [app.id])
+    #expect(!result.notes.isEmpty)
+}

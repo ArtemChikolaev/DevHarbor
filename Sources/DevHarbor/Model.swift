@@ -216,7 +216,8 @@ final class Model {
             $0.bundleID.localizedCaseInsensitiveContains(query)) }
     }
 
-    init(inventory: Inventory = Inventory(), journal: Journal = Journal()) {
+    init(inventory: Inventory = Inventory(registeredApps: { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }),
+         journal: Journal = Journal()) {
         self.inventory = inventory
         self.journal = journal
     }
@@ -322,6 +323,10 @@ final class Model {
         if panel.runModal() == .OK, let url = panel.url { analyze(url, newRoot: true) }
     }
 
+    func selectBundle(_ app: Application) {
+        selectVisible { $0.id == app.id }
+    }
+
     func inspect(_ app: Application) {
         let target = session(for: .applications)
         inspected = app
@@ -329,7 +334,7 @@ final class Model {
         if page == .applications { selected = [] }
         if let result = related[app] {
             target.findings = result
-            if page == .applications { selected = [app.id] }
+            if page == .applications { selectBundle(app) }
             return
         }
         target.findings = Findings()
@@ -338,7 +343,7 @@ final class Model {
             guard self.inspected == app else { return }
             target.publish(result)
             self.related[app] = target.findings
-            if self.page == .applications { self.selected = [app.id] }
+            if self.page == .applications { self.selectBundle(app) }
         }
     }
 

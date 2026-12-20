@@ -58,6 +58,7 @@ struct ApplicationsView: View {
 
 struct FindingsView: View {
     @Bindable var model: Model
+    @State private var preview: Candidate?
     @State private var expanded = Set<JunkKind>()
     @State private var cacheGroups = Set<String>()
     @State private var foldedTools: Set<String> = ["VS Code · индексы C++"]
@@ -133,9 +134,9 @@ struct FindingsView: View {
                     }
                     if model.page == .applications, let app = model.current, items.count > 1 {
                         HStack {
-                            Button("Только приложение") { model.selected = [app.id] }
-                            Button("С данными по ID") { model.selectVisible { $0.risk == .data || $0.risk == .cache } }
-                                .help("Включая документы и настройки. Совпадения по имени и автозапуск выбираются вручную.")
+                            Button("Только приложение") { model.selectBundle(app) }
+                            Button("С настройками и кэшем") { model.selectVisible(where: \.includeWithApp) }
+                                .help("Добавить настройки, журналы и распознанный сетевой кэш по ID. Остальное выбирается вручную.")
                             Spacer()
                         }
                     } else if model.page != .applications {
@@ -209,6 +210,7 @@ struct FindingsView: View {
                 }
             }
         }
+        .sheet(item: $preview) { ComponentPreview(item: $0) }
     }
 
     private func safeToggle(_ items: [Candidate], group: JunkKind? = nil, tool: String? = nil) -> some View {
@@ -320,6 +322,7 @@ struct FindingsView: View {
         }
         let disabled = item.blockedReason != nil ||
             (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
+        let canInspect = item.url != nil && model.page == .applications
         let cachePage = model.page == .caches || model.page == .tools
         let riskLabel = cachePage ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue
         let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : riskLabel)
@@ -327,7 +330,10 @@ struct FindingsView: View {
             Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },
                                              set: { _ in model.toggle(item.id) }))
                 .labelsHidden().toggleStyle(.checkbox).disabled(disabled)
-            Button { model.toggle(item.id) } label: {
+            Button {
+                if canInspect { preview = item }
+                else { model.toggle(item.id) }
+            } label: {
                 HStack(spacing: 10) {
                     Glyph(name: item.icon, color: color)
                     VStack(alignment: .leading, spacing: 4) {
@@ -357,9 +363,13 @@ struct FindingsView: View {
                         .padding(.horizontal, 7).padding(.vertical, 4)
                         .background(color.opacity(0.10), in: Capsule())
                     if let bytes = item.bytes { Text(bytes.size).monospacedDigit().frame(minWidth: 75, alignment: .trailing) }
+                    if canInspect {
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                    }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(disabled)
-                .help([item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
+            }.buttonStyle(.plain).disabled(disabled && !canInspect)
+                .accessibilityLabel(canInspect ? "Содержимое • " + item.title : item.title)
+                .help([canInspect ? "Посмотреть содержимое" : item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
             if let url = item.url { Reveal(url: url) }
         }.padding(.vertical, model.page == .applications ? 14 : 11)
     }
@@ -368,6 +378,7 @@ struct FindingsView: View {
 struct Review: View {
     @Bindable var model: Model
     @Environment(\.dismiss) var dismiss
+    @State private var preview: Candidate?
 
     var body: some View {
         let picked = model.chosen
@@ -397,7 +408,15 @@ struct Review: View {
             }
             List(picked) { item in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).fontWeight(.semibold)
+                    HStack {
+                        Text(item.title).fontWeight(.semibold)
+                        Spacer()
+                        if let bytes = item.bytes { Text(bytes.size).monospacedDigit() }
+                        if item.url != nil {
+                            Button("Содержимое") { preview = item }.buttonStyle(.link)
+                                .accessibilityLabel("Содержимое • " + item.title)
+                        }
+                    }
                     if item.junk == nil { Text(item.subtitle).font(.callout) }
                     Text(item.activity.activityDetail).font(.caption).foregroundStyle(.secondary)
                     Text(item.url?.shortPath ?? item.id).foregroundStyle(.secondary).textSelection(.enabled)
@@ -405,7 +424,7 @@ struct Review: View {
                 }.padding(.vertical, 6)
             }.listStyle(.plain).scrollContentBackground(.hidden).frame(width: 518, height: 205).panel()
             HStack {
-                Text("Выбрано: \(picked.count)").foregroundStyle(.secondary)
+                Text("Выбрано: \(picked.count)" + (picked.total > 0 ? " • " + picked.total.size : "")).foregroundStyle(.secondary)
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(permanent ? "Удалить навсегда" : "В Корзину", role: .destructive) {
@@ -414,5 +433,6 @@ struct Review: View {
                 }.buttonStyle(.borderedProminent).tint(.red)
             }.controlSize(.large)
         }.padding(26).frame(width: 570)
+        .sheet(item: $preview) { ComponentPreview(item: $0) }
     }
 }

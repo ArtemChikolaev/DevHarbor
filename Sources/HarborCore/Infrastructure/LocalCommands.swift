@@ -66,8 +66,10 @@ package struct LocalCommands: CommandRunning {
         while process.isRunning {
             if Task.isCancelled || ContinuousClock.now > deadline {
                 process.terminate()
+                let grace = ContinuousClock.now + .seconds(2)
+                while process.isRunning && ContinuousClock.now < grace { Thread.sleep(forTimeInterval: 0.05) }
                 try Task.checkCancellation()
-                throw HarborError("Нет ответа от \(program). Проверьте состояние инструмента и обновите список.")
+                throw HarborError("Нет ответа от \(program). Результат неизвестен. Проверьте состояние инструмента и обновите список.")
             }
             Thread.sleep(forTimeInterval: 0.05)
         }

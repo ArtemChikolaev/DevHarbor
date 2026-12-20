@@ -52,7 +52,7 @@ package enum JunkKind: String, CaseIterable, Sendable {
         case .temporary where age >= 7 * 86_400: return .disposable
         case .logs where age >= 14 * 86_400: return .disposable
         case .caches: return CachePolicy.application(url)
-        case .derived: return CachePolicy.derivedData(url, old: age >= 7 * 86_400)
+        case .derived: return CachePolicy.derivedData(url)
         default: return .review
         }
     }
@@ -109,6 +109,17 @@ package struct JunkFinder: Sendable {
                 let isFolder = info.st_mode & S_IFMT == S_IFDIR
                 guard isFolder || info.st_mode & S_IFMT == S_IFREG else { continue }
                 if let group = kind(url, isFolder) {
+                    if group == .derived {
+                        let products = CachePolicy.splitProducts(in: url)
+                        if !products.isEmpty {
+                            for part in products {
+                                guard let product = try candidate(url: part, kind: .derived, now: now, open: open),
+                                      case .trash(_, let id) = product.operation, seen.insert(id).inserted else { continue }
+                                result.items.append(product)
+                            }
+                            continue
+                        }
+                    }
                     guard var item = try candidate(url: url, kind: group, now: now, open: open),
                           case .trash(_, let id) = item.operation, seen.insert(id).inserted else { continue }
                     if group == .caches {
@@ -252,6 +263,7 @@ package struct JunkFinder: Sendable {
         }
         let cache = kind == .packages ? Inventory.packageCaches.first { home.appending(path: $0.path).path == url.path } : nil
         guard kind != .projects || Self.isProjectOutput(url),
+              kind != .derived || (CachePolicy.isDerived(url, home: home) && CachePolicy.splitProducts(in: url).isEmpty),
               let current = try candidate(url: url, kind: kind, now: now, open: files,
                                           webRoot: item.webCacheRoot, packageCache: cache),
               current.blockedReason == nil, !item.safeForJunkSelection || current.safeForJunkSelection,
@@ -270,10 +282,12 @@ package struct JunkFinder: Sendable {
         let bytes: Int64
         var modified = info.st_mtimespec.tv_sec
         var busy = open.contains(info)
+        var block: String?
         if kind.folder {
             guard info.st_mode & S_IFMT == S_IFDIR,
                   let scan = try? DiskScanner(checking: open).size(url), scan.skipped == 0,
                   !scan.mixedOwnership, !scan.containsRepository, scan.newestModification <= cutoff else { return nil }
+            block = scan.cleanupBlock
             busy = busy || scan.hasOpenFiles
             bytes = scan.bytes
             modified = scan.newestModification
@@ -291,13 +305,20 @@ package struct JunkFinder: Sendable {
             title = webRoot.lastPathComponent + " · " + prefix + url.lastPathComponent
             risk = .cache
         } else {
-            title = packageCache?.title ?? url.lastPathComponent
+            if kind == .derived && CachePolicy.isProduct(url) {
+                title = url.deletingLastPathComponent().lastPathComponent + " · " + url.lastPathComponent
+            } else {
+                title = packageCache?.title ?? url.lastPathComponent
+            }
+            if kind == .packages && url.deletingLastPathComponent().path == home.appending(path: "Library/Caches").path {
+                block = block ?? CachePolicy.protection(url)
+            }
             risk = packageCache?.risk == .cache ? .cache : kind.risk(at: url, modified: modified, now: now)
         }
         return Candidate(title: title,
                          subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
                          icon: kind.symbol, bytes: bytes, risk: risk,
                          operation: .trash(url, id), junk: kind, webCacheRoot: webRoot,
-                         activity: .modified(modified), blockedReason: busy ? "Используется" : nil)
+                         activity: .modified(modified), blockedReason: block ?? (busy ? "Используется" : nil))
     }
 }

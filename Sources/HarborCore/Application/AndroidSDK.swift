@@ -4,7 +4,6 @@ import Foundation
 struct AndroidSDK {
     let home: URL
     let cli: any CommandRunning
-    let meter: any Measuring
 
     private static let groups = [
         "system-images": "Системные образы", "ndk": "NDK", "build-tools": "Build-tools",
@@ -82,7 +81,7 @@ struct AndroidSDK {
         }
     }
 
-    func packages() throws -> Findings {
+    func packages(open: OpenFiles) throws -> Findings {
         let packages = try installed()
         var result = Findings()
         var usage = Images()
@@ -96,7 +95,7 @@ struct AndroidSDK {
         for package in packages {
             try Task.checkCancellation()
             do {
-                result.items.append(try candidate(package, usage: usage, scanner: meter))
+                result.items.append(try candidate(package, usage: usage, scanner: DiskScanner(checking: open)))
             } catch {
                 try Task.checkCancellation()
                 result.notes.append("\(package.id) • \(error.localizedDescription)")
@@ -115,9 +114,7 @@ struct AndroidSDK {
         let reason: String?
         if !users.isEmpty { reason = "Нужен AVD" }
         else if package.image && usage.incomplete { reason = "Проверьте AVD" }
-        else if scan.skipped > 0 || scan.mixedOwnership || scan.containsRepository { reason = "Нет доступа" }
-        else if scan.hasOpenFiles { reason = "Используется" }
-        else { reason = nil }
+        else { reason = scan.cleanupBlock }
         return Candidate(title: title, subtitle: users.isEmpty ? package.id : "AVD • " + users.joined(separator: ", "),
                          icon: package.image ? "opticaldisc" : "shippingbox", bytes: scan.bytes, risk: .permanent,
                          operation: .sdk(package.id), activity: .modified(scan.newestModification),
@@ -136,7 +133,7 @@ struct AndroidSDK {
             throw HarborError("Пакет изменился или используется. Обновите список.")
         }
         _ = try cli.run(.sdk, ["--uninstall", package.id])
-        guard !FileManager.default.fileExists(atPath: package.url.appending(path: "package.xml").path) else {
+        guard Resources.absent(package.url.appending(path: "package.xml")), try !installed().contains(where: { $0.id == id }) else {
             throw HarborError("SDK Manager не подтвердил удаление пакета. Обновите список.")
         }
     }

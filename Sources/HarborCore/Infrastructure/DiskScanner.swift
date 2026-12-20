@@ -5,8 +5,18 @@ import Foundation
 /// retaining only the first level and the largest files of the whole subtree.
 package struct DiskScanner: Measuring {
     private let open: OpenFiles?
-    package init() { open = nil }
-    init(checking open: OpenFiles) { self.open = open }
+    private let captureDevice: Bool
+    private let inspecting: Bool
+    package init(inspecting: Bool = false) {
+        open = nil
+        captureDevice = false
+        self.inspecting = inspecting
+    }
+    init(checking open: OpenFiles, captureDevice: Bool = false) {
+        self.open = open
+        self.captureDevice = captureDevice
+        inspecting = false
+    }
 
     package func measure(_ root: URL, details: Bool = true, progress: ProgressSink = { _ in }) throws -> Scan {
         try Task.checkCancellation()
@@ -41,31 +51,42 @@ package struct DiskScanner: Measuring {
             }
             guard kind == FTS_F || kind == FTS_DP else {
                 if item.fts_level == 0 { throw HarborError("Нет доступа к \(root.path) или путь изменился.") }
-                if [FTS_DNR, FTS_ERR, FTS_NS, FTS_DC].contains(kind) { scan.skipped += 1 }
+                if captureDevice || [FTS_DNR, FTS_ERR, FTS_NS, FTS_DC].contains(kind) { scan.skipped += 1 }
                 continue
             }
             let folder = kind == FTS_DP
             let info = item.fts_statp.pointee
-            if let open {
-                if open.contains(info) { scan.hasOpenFiles = true }
-                if info.st_uid != owner { scan.mixedOwnership = true }
-                if item.fts_namelen == 4 && String(cString: item.fts_path).hasSuffix("/.git") {
-                    scan.containsRepository = true
+            if open?.contains(info) == true { scan.hasOpenFiles = true }
+            if info.st_uid != owner { scan.mixedOwnership = true }
+            if item.fts_namelen == 4 && String(cString: item.fts_path).lowercased().hasSuffix("/.git") {
+                scan.containsRepository = true
+            }
+            if !folder && (item.fts_namelen == 10 || item.fts_namelen == 12) {
+                let path = String(cString: item.fts_path).lowercased()
+                if path.hasSuffix("/docker.raw") || path.hasSuffix("/docker.qcow2") {
+                    scan.containsDockerDisk = true
                 }
+            }
+            if captureDevice {
+                let path = String(cString: item.fts_path)
+                scan.deviceContents[path] = FileState(info)
+                if path.hasSuffix(".lock") { scan.hasOpenFiles = true }
             }
             let level = Int(item.fts_level)
             let modified = max(info.st_mtimespec.tv_sec, folder ? latest[level] : 0)
             if level > 0 { latest[level - 1] = max(latest[level - 1], modified) }
             else { scan.newestModification = modified }
-            if !folder && info.st_nlink > 1 && !links.insert(info.st_ino).inserted { continue }
+            let duplicateLink = !folder && info.st_nlink > 1 && !links.insert(info.st_ino).inserted
+            if duplicateLink && !inspecting { continue }
             // Cleanup checks need the full tree and its independent size. Only the disk
             // report attributes a shared stream to the first occurrence in this scan.
-            if details, !folder, info.st_blocks > 0, clones.alreadyCounted(item.fts_path) {
+            if details, !inspecting, !folder, info.st_blocks > 0, clones.alreadyCounted(item.fts_path) {
                 scan.duplicateClones += 1
                 continue
             }
-            let bytes = folder ? Int64(item.fts_number) : info.st_blocks * 512
+            let bytes = folder ? Int64(item.fts_number) : (duplicateLink ? 0 : info.st_blocks * 512)
             if item.fts_level == 0 {
+                scan.isDirectory = folder
                 scan.bytes = bytes
                 continue
             }

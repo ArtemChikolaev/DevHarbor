@@ -3,13 +3,10 @@ import Foundation
 package struct Resources: Sendable {
     private let cli: any CommandRunning
     private let home: URL
-    private let meter: any Measuring
 
-    package init(cli: any CommandRunning = LocalCommands(), home: URL = .homeDirectory,
-                 meter: any Measuring = DiskScanner()) {
+    package init(cli: any CommandRunning = LocalCommands(), home: URL = .homeDirectory) {
         self.cli = cli
         self.home = home
-        self.meter = meter
     }
 
     private struct Devices: Decodable {
@@ -64,17 +61,23 @@ package struct Resources: Sendable {
 
     static func standardPath(_ ini: URL, _ folder: URL) -> Bool {
         guard let config = try? String(contentsOf: ini, encoding: .utf8) else { return false }
-        let paths = config.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("path=") }
+        let paths = config.split(whereSeparator: \.isNewline).filter {
+            $0.trimmingCharacters(in: .whitespaces).range(of: #"^path(?:\s|=|:)"#, options: .regularExpression) != nil
+        }
         return paths == ["path=" + folder.path]
     }
 
-    private func devices(measure: Bool) throws -> Findings {
+    private func deviceNames() throws -> [String] {
         let data = try cli.run(.android, ["list", "avd", "-c"])
+        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    private func devices(matching target: String? = nil, open: OpenFiles) throws -> Findings {
+        let scanner = DiskScanner(checking: open, captureDevice: true)
         let base = home.appending(path: ".android/avd")
         var result = Findings()
-        for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
-            let name = String(line)
-            guard Self.validAVDName(name) else { continue }
+        for name in try deviceNames() {
+            guard Self.validAVDName(name), target == nil || name == target else { continue }
             let url = base.appending(path: name + ".avd")
             let ini = base.appending(path: name + ".ini")
             guard let configKey = try? Trash().identity(ini), Self.standardPath(ini, url),
@@ -84,23 +87,34 @@ package struct Resources: Sendable {
                 continue
             }
             let locked = files.contains(where: { $0.hasSuffix(".lock") })
-            if locked && !measure { continue }
             if locked {
                 result.notes.append("\(name) • есть файлы блокировки. Проверьте устройство в Android Studio.")
             }
             let boot = Self.modified(url.appending(path: "bootcompleted.ini"))
             let activity = boot.map { Activity($0, source: .launch) }
                 ?? Self.modified(url).map { Activity($0, source: .modified) }
-            let scan = measure ? try meter.measure(url, details: true, progress: { _ in }) : nil
-            let image = (try? AndroidSDK.imagePaths(in: url).first)?.split(separator: "/").suffix(3).joined(separator: "/")
-            let data = scan?.children.filter { $0.url.lastPathComponent.hasPrefix("userdata") }
+            var scan = try scanner.measure(url)
+            var info = stat()
+            guard lstat(ini.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                result.notes.append("\(name) • файл конфигурации изменился.")
+                continue
+            }
+            scan.deviceContents[ini.path] = FileState(info)
+            let paths = try? AndroidSDK.imagePaths(in: url)
+            let reason: String?
+            if locked { reason = "Блокировка AVD" }
+            else if paths == nil || info.st_uid != getuid() { reason = "Проверьте INI" }
+            else if open.contains(info) { reason = "Используется" }
+            else { reason = scan.cleanupBlock }
+            let image = paths?.first?.split(separator: "/").suffix(3).joined(separator: "/")
+            let data = scan.children.filter { $0.url.lastPathComponent.hasPrefix("userdata") }
                 .reduce(Int64(0)) { $0 + $1.bytes }
             result.items.append(Candidate(title: name.replacingOccurrences(of: "_", with: " "),
-                                          subtitle: image ?? "Android • AVD", icon: "smartphone", bytes: scan?.bytes,
+                                          subtitle: image ?? "Android • AVD", icon: "smartphone", bytes: scan.bytes,
                                           risk: .permanent, operation: .android(name), activity: activity,
                                           cacheGroup: "Виртуальные устройства", deviceFiles: [deviceKey, configKey],
-                                          blockedReason: locked ? "Блокировка AVD" : nil,
-                                          snapshotBytes: scan?.children.first { $0.url.lastPathComponent == "snapshots" }?.bytes,
+                                          deviceContents: scan.deviceContents, blockedReason: reason,
+                                          snapshotBytes: scan.children.first { $0.url.lastPathComponent == "snapshots" }?.bytes,
                                           dataBytes: data))
         }
         return result
@@ -117,17 +131,18 @@ package struct Resources: Sendable {
         return result
     }
 
-    private var sdk: AndroidSDK { AndroidSDK(home: home, cli: cli, meter: meter) }
+    private var sdk: AndroidSDK { AndroidSDK(home: home, cli: cli) }
 
     package func android() throws -> Findings {
         var result = Findings()
-        do { result = try devices(measure: true) }
+        let open = try OpenFiles()
+        do { result = try devices(open: open) }
         catch {
             try Task.checkCancellation()
             result.notes.append("AVD • \(error.localizedDescription)")
         }
         do {
-            let packages = try sdk.packages()
+            let packages = try sdk.packages(open: open)
             result.items += packages.items
             result.notes += packages.notes
         } catch {
@@ -167,6 +182,11 @@ package struct Resources: Sendable {
         return result
     }
 
+    static func absent(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == -1 && errno == ENOENT
+    }
+
     func delete(_ item: Candidate) throws {
         switch item.operation {
         case .simulator(let uuid):
@@ -177,13 +197,25 @@ package struct Resources: Sendable {
                 throw HarborError("Симулятор запущен или больше не доступен.")
             }
             _ = try cli.run(.simulator, ["delete", uuid.uuidString])
+            let data = try cli.run(.simulator, ["list", "devices", "-j"])
+            guard try !JSONDecoder().decode(Devices.self, from: data).devices.values.contains(where: {
+                $0.contains { $0.udid == uuid }
+            }) else { throw HarborError("Xcode не подтвердил удаление устройства. Обновите список.") }
         case .android(let name):
-            guard try devices(measure: false).items.contains(where: {
-                $0.operation == item.operation && $0.activity == item.activity && $0.deviceFiles == item.deviceFiles
-            }) else {
-                throw HarborError("AVD запущен или больше не доступен.")
+            guard item.blockedReason == nil, !item.deviceContents.isEmpty,
+                  let current = try devices(matching: name, open: OpenFiles()).items.first,
+                  current.blockedReason == nil, current.activity == item.activity,
+                  current.deviceFiles == item.deviceFiles, current.deviceContents == item.deviceContents,
+                  current.bytes == item.bytes else {
+                throw HarborError("AVD изменился, запущен или недоступен. Обновите список.")
             }
             _ = try cli.run(.android, ["delete", "avd", "-n", name])
+            let base = home.appending(path: ".android/avd")
+            guard try !deviceNames().contains(name),
+                  Self.absent(base.appending(component: name + ".ini")),
+                  Self.absent(base.appending(component: name + ".avd")) else {
+                throw HarborError("Не удалось подтвердить удаление AVD. Проверьте Android Studio и обновите список.")
+            }
         case .sdk(let id):
             try sdk.uninstall(item, id: id)
         case .image(let id):
@@ -191,6 +223,9 @@ package struct Resources: Sendable {
                 throw HarborError("Список образов изменился.")
             }
             _ = try cli.run(.docker, ["image", "rm", "--no-prune", id])
+            guard try !docker().items.contains(where: { $0.id == id }) else {
+                throw HarborError("Docker не подтвердил удаление образа. Обновите список.")
+            }
         case .trash:
             throw HarborError("Ожидался ресурс инструмента.")
         }

@@ -157,7 +157,7 @@ private extension Sandbox {
     try age(box.file("Downloads/partial.part"), days: 20)
     let items = try box.junk.find(downloads: true, project: nil).items
     #expect(items.count == 8)
-    #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) == ["Demo", "Python · pip", "old.log"])
+    #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) == ["Python · pip", "old.log"])
 }
 
 @Test func freshWebCachesAreSeparateFromProfileAndRecheckedTogether() throws {
@@ -196,9 +196,11 @@ private extension Sandbox {
     }
     let items = try box.junk.find(downloads: false, project: nil).items
     #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) ==
-        ["Network", "Web · NetworkCache", "ModuleCache.noindex", "Project-abcdefghijklmnopqrstuvwxyzab"])
+        ["Network", "Web · NetworkCache", "ModuleCache.noindex", "Project-abcdefghijklmnopqrstuvwxyzab",
+         "Other-abcdefghijklmnopqrstuvwxyzab · Build"])
     #expect(!items.contains { $0.title == "Web" })
-    #expect(items.filter { !$0.safeForJunkSelection }.count == 4)
+    #expect(items.filter { !$0.safeForJunkSelection }.count == 3)
+    #expect(!items.contains { $0.title == "Other-abcdefghijklmnopqrstuvwxyzab" })
     for item in items where item.safeForJunkSelection { try box.junk.revalidate(item) }
 }
 

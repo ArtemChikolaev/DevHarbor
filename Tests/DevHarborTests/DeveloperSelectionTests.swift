@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 @Test func androidTabsKeepOnlyVisibleEligibleSelections() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .android
     let device = Candidate(title: "AVD", subtitle: "", icon: "", bytes: 42, risk: .permanent, operation: .android("Demo"))
     let image = Candidate(title: "Image", subtitle: "", icon: "", bytes: 42, risk: .permanent,
@@ -28,7 +28,7 @@ import Testing
 
 @MainActor
 @Test func simulatorScopeCannotKeepHiddenDevicesSelected() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .simulators
     model.findings.items = ["one", "two"].map {
         Candidate(title: "Phone", subtitle: "", icon: "", bytes: 42, risk: .permanent,
@@ -43,7 +43,7 @@ import Testing
 
 @MainActor
 @Test func runtimeReviewUsesOnlyTheRequestedUnblockedImage() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .xcode
     let items = ["A","B","C"].map { build in
         let target = RuntimeTarget(image: UUID(), profile: "iOS", build: build, deviceIDs: [])
@@ -66,7 +66,7 @@ import Testing
 
 @MainActor
 @Test func smartFilterSeparatesManagedResourcesAndKeepsOnlyVisiblePaths() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .junk
     func file(_ path: String, _ risk: Risk) -> Candidate {
         Candidate(title: path, subtitle: "", icon: "", bytes: 42, risk: risk,
@@ -92,4 +92,45 @@ import Testing
     #expect(model.visibleResources.map(\.id) == ["/tmp/test/cache", locked.id])
     model.query = "/tmp/test/cache/entry"
     #expect(model.visibleResources.map(\.id) == ["/tmp/test/cache"])
+}
+
+@MainActor
+@Test func missingDeviceSelectionRespectsRuntimeAndBlocksActiveDevices() {
+    let model = isolatedModel()
+    model.page = .simulators
+    func phone(_ profile: String, missing: Bool = true, active: Bool = false) -> Candidate {
+        Candidate(title: "Phone", subtitle: "", icon: "", bytes: 42, risk: .permanent,
+                  operation: .simulator(UUID()), missingRuntime: missing,
+                  blockedReason: active ? "Запущен" : nil, runtimeID: profile)
+    }
+    let allowed = phone("iOS-18-3")
+    model.findings.items = [allowed, phone("iOS-18-3", active: true), phone("iOS-18-3", missing: false), phone("iOS-18-1")]
+    model.selectedRuntime = "iOS-18-3"
+    model.missingOnly = true
+    model.selectVisible { $0.missingRuntime }
+    #expect(model.visibleResources.count == 2 && model.chosen.map(\.id) == [allowed.id])
+}
+
+@MainActor
+@Test func runtimeHistoryShowsLateConfirmationOnceAndExportsResidualSizes() throws {
+    let model = isolatedModel()
+    let target = RuntimeTarget(image: UUID(), profile: "iOS-18-3", build: "22D8075", deviceIDs: [])
+    let item = Candidate(title: "iOS 18.3.1", subtitle: "", icon: "", bytes: 8600000000, risk: .permanent,
+                         operation: .runtime(target))
+    var report = CleanupReport([item], title: "Xcode")
+    report.finished = true
+    report.rows[0].reason = CleanupReport.waitingForRuntime
+    model.reports = [report]
+    #expect(model.operations.isEmpty && !report.summary.contains("0 из 1"))
+    report.rows[0].state = .removed
+    report.rows[0].reason = nil
+    report.runtimeCheckedAt = Date()
+    report.remainingDevices = 15
+    report.remainingDeviceBytes = 275000000
+    report.retainedAssetBytes = 8990000000
+    model.reports = [report]
+    #expect(model.operations.map(\.id) == [report.id])
+    #expect(report.details.contains("Системный DMG") && report.details.contains("Остались симуляторы • 15"))
+    model.history = [try #require(report.confirmedRuntimeRecord)]
+    #expect(model.operations.first?.records.count == 1)
 }

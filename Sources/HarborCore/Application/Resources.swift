@@ -4,7 +4,15 @@ package struct Resources: Sendable {
     let cli: any CommandRunning
     private let home: URL
 
-    package init(cli: any CommandRunning = LocalCommands(), home: URL = .homeDirectory) {
+    let runtimeCheckDelays: [Duration]
+    let assetRoot: URL
+
+    package init(cli: any CommandRunning = LocalCommands(), home: URL = .homeDirectory,
+                 runtimeCheckDelays: [Duration] = [.milliseconds(250), .milliseconds(500), .seconds(1),
+                                                   .seconds(2), .seconds(3), .seconds(5)],
+                 assetRoot: URL = RuntimeAsset.root) {
+        self.runtimeCheckDelays = runtimeCheckDelays
+        self.assetRoot = assetRoot
         self.cli = cli
         self.home = home
     }
@@ -210,13 +218,13 @@ package struct Resources: Sendable {
     func delete(_ item: Candidate, willDelete: () -> Void = {}) throws {
         switch item.operation {
         case .runtime:
-            try deleteRuntime(item, willDelete: willDelete)
+            try requestRuntimeDeletion(item, willDelete: willDelete)
         case .simulator(let uuid):
             guard try apple(matching: uuid).contains(where: {
                 $0.operation == item.operation && $0.activity == item.activity && $0.blockedReason == nil &&
                     $0.runtimeID == item.runtimeID && $0.missingRuntime == item.missingRuntime && $0.title == item.title && $0.bytes == item.bytes
             }) else {
-                throw HarborError("Симулятор запущен или больше не доступен.")
+                throw HarborError("Состояние симулятора или его среды изменилось. Обновите список.")
             }
             willDelete()
             _ = try cli.run(.simulator, ["delete", uuid.uuidString])

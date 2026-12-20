@@ -108,13 +108,13 @@ final class Model {
         confirmation = true
     }
 
-    func showDevices(_ identifier: String) {
+    func showDevices(_ identifier: String, missing: Bool = false) {
         navigate(.simulators)
         selectedRuntime = identifier
         query = ""
         age = .all
-        missingOnly = false
-        if stale { reload() }
+        missingOnly = missing
+        if missing || stale || cancelled { reload() }
     }
     private let sessions = Dictionary(uniqueKeysWithValues: Page.allCases.map { ($0, SearchSession()) })
     private func session(for page: Page) -> SearchSession {
@@ -280,8 +280,12 @@ final class Model {
     }
 
     var selected = Set<String>()
-    var history: [Receipt] = [] { didSet { operations = HistoryOperation.group(history) } }
-    var operations: [HistoryOperation] = []
+    var history: [Receipt] = []
+    var operations: [HistoryOperation] {
+        let recorded = Set(history.compactMap(\.batchID))
+        let confirmed = reports.filter { !recorded.contains($0.id) }.compactMap(\.confirmedRuntimeRecord)
+        return HistoryOperation.group(history + confirmed)
+    }
     var reports: [CleanupReport] = []
     var reportsError: String?
     var report: CleanupReport?
@@ -372,8 +376,19 @@ final class Model {
             target.start({ [inventory] in try inventory.tools() }) { target.publish($0) }
         case .xcode where xcodePane == .runtimes:
             runtimeReport = nil
-            target.start({ [resources] in try resources.runtimeReport() }) { report in
+            let pending = latest?.pendingRuntime == true ? latest?.id : nil
+            target.start({ [resources, journal] in
+                let snapshot = try resources.runtimeReport()
+                let confirmed = pending.flatMap { try? journal.confirmRuntime(id: $0, using: snapshot) }
+                return (snapshot, confirmed)
+            }) { report, confirmed in
                 self.runtimeReport = report
+                if let latest = confirmed, latest.id == self.latest?.id {
+                    if self.status == self.latest?.summary { self.status = latest.summary }
+                    self.latest = latest
+                    if self.report?.id == latest.id { self.report = latest }
+                    self.session(for: .history).stale = true
+                }
                 var results = Findings()
                 results.items = report.groups.compactMap(\.removal)
                 target.publish(results)
@@ -416,17 +431,20 @@ final class Model {
         case .simulators:
             target.start({ [resources] in try resources.simulators(includingActive: true) }) { target.publish($0) }
         case .history:
-            target.start({ [journal] in
+            target.start({ [journal, resources] in
                 let records = try journal.loadForRestore()
                 var states: [UUID: Receipt.RestoreState] = [:]
                 for record in records where !record.restored && record.trashed != nil {
                     try Task.checkCancellation()
                     states[record.id] = record.restoreState
                 }
-                do { return (records, states, try journal.reports(history: records), nil as String?) }
+                do { return (records, states, try journal.reports(history: records, refreshingWith: resources), nil as String?) }
                 catch { return (records, states, [], error.localizedDescription) }
             }) { records, states, reports, error in
                 self.reports = reports
+                if let latest = self.latest, let refreshed = reports.first(where: { $0.id == latest.id }) {
+                    self.latest = refreshed
+                }
                 self.reportsError = error
                 self.history = records
                 self.restoreStates = states
@@ -618,8 +636,11 @@ final class Model {
                 do { try journal.consolidate(result.receipts) }
                 catch { result.failures.append("Ошибка сохранения истории. \(error.localizedDescription)") }
             }
-            report.freeDelta = Volume.startup().free - free
             report.finish(result)
+            if report.runtimeUUID != nil, let snapshot = try? resources.runtimeReport() {
+                report.updateRuntime(snapshot)
+            }
+            report.freeDelta = Volume.startup().free - free
             do { try journal.saveReport(report) }
             catch { report.issues.append("Отчёт не сохранён. \(error.localizedDescription)") }
             return (result, report)
@@ -627,7 +648,7 @@ final class Model {
             self.changing = false
             self.batchCount = 0
             self.readRules()
-            if !outcome.receipts.isEmpty || report.rows.contains(where: { $0.state == .unknown }) {
+            if !outcome.receipts.isEmpty || (report.runtimeUUID != nil && report.success) || report.rows.contains(where: { $0.state == .unknown }) {
                 self.recordChanges(outcome)
             } else {
                 let log = self.session(for: .history)
@@ -637,12 +658,13 @@ final class Model {
             self.reports.insert(report, at: 0)
             self.latest = report
             self.status = report.summary
-            if !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
+            if report.runtimeUUID != nil || !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
             self.selected = []
             if self.page == .xcode && self.xcodePane == .runtimes {
                 let devices = self.session(for: .simulators)
                 if devices.busy { devices.stop() }
                 devices.stale = true
+                self.query = ""
                 self.reload()
             }
         }

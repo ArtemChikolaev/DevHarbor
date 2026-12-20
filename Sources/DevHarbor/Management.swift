@@ -80,7 +80,11 @@ struct FindingsView: View {
                 HStack {
                     Text("Среда • " + (runtime.components(separatedBy: ".").last ?? runtime))
                     Spacer()
-                    Button("Все среды") { model.selectedRuntime = nil }
+                    if model.missingOnly && !model.busy {
+                        Button("Выбрать без среды") { model.selectVisible { $0.missingRuntime } }
+                            .disabled(!items.contains { $0.missingRuntime && $0.blockedReason == nil })
+                    }
+                    Button("Все среды") { model.selected = []; model.selectedRuntime = nil; model.missingOnly = false }
                 }
             }
             if model.scopeChanged {
@@ -488,7 +492,7 @@ struct Review: View {
                 Text("Сборка \(target.build)  •  Образ \(item.bytes?.size ?? "—")").font(.headline)
                 Text("Связанных устройств  •  \(target.deviceIDs.count)")
                 Text("Без этой среды симуляторы этой версии не запустятся. DevHarbor не удаляет их данные. Для повторной установки понадобится доступная версия в Xcode.")
-                Text("Образ будет удалён без Корзины. Отменить действие нельзя.").foregroundStyle(.orange)
+                Text("Среда удаляется без Корзины. macOS может сохранить системный DMG, поэтому освободится не весь указанный объём.").foregroundStyle(.orange)
                 HStack {
                     Spacer()
                     Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -523,6 +527,10 @@ struct Review: View {
             }
             if picked.contains(where: { $0.xcodeKind == .archive }) {
                 Text("Убедитесь, что сохранили архивы и dSYM для диагностики сбоев выпущенных версий.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.page == .simulators && picked.contains(where: { $0.missingRuntime }) {
+                Text("Исчезнут приложения и тестовые данные выбранных симуляторов. Системные DMG останутся на диске.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if model.page == .android {

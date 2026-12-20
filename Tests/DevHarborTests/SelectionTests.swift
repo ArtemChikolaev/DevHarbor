@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 @Test func filtersNeverDeleteHiddenOrBlockedItems() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .simulators
     let old = Activity(Date(timeIntervalSinceNow: -100 * 86400), source: .launch)
     model.findings.items = [
@@ -35,7 +35,7 @@ import Testing
 
 @MainActor
 @Test func changingAppFilterClearsDetails() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .applications
     let app = Application(url: URL(filePath: "/Applications/Example.app"), name: "Example", bundleName: nil,
                           bundleID: "test.example", version: "1", activity: Activity(Date(), source: .usage))
@@ -49,7 +49,7 @@ import Testing
 
 @MainActor
 @Test func hidingRecentJunkRemovesItFromSelection() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .junk
     model.findings.items = [1, 7, 9].map { days in
         Candidate(title: "Cache", subtitle: "", icon: "", bytes: 42, risk: .review,
@@ -68,7 +68,7 @@ import Testing
 
 @MainActor
 @Test func safeJunkCheckboxRespectsGroupsFiltersAndManualChoices() {
-    let model = Model()
+    let model = isolatedModel()
     model.page = .junk
     func item(_ name: String, _ kind: JunkKind, _ risk: Risk, busy: Bool = false) -> Candidate {
         Candidate(title: name, subtitle: "", icon: "", bytes: 100, risk: risk,
@@ -96,7 +96,7 @@ import Testing
 
 @MainActor
 @Test func toolAndCacheBulkSelectionRespectsVisibilityAndProtection() {
-    let model = Model()
+    let model = isolatedModel()
     func item(_ name: String, _ risk: Risk, locked: Bool = false) -> Candidate {
         Candidate(title: name, subtitle: "", icon: "", bytes: 42, risk: risk, operation: .android(name),
                   junk: .caches, cacheGroup: "Tools", blockedReason: locked ? "Busy" : nil)

@@ -37,7 +37,7 @@ import Testing
     try Data("hidden".utf8).write(to: root.appending(path: ".hidden"))
     let candidate = Candidate(title: "Data", subtitle: "", icon: "", bytes: try DiskScanner().size(root).bytes, risk: .data,
                               operation: .trash(root, try Trash().identity(root)), blockedReason: "Busy")
-    let model = Model()
+    let model = isolatedModel()
     model.page = .applications
     model.findings.items = [candidate]
     model.selected = ["app"]

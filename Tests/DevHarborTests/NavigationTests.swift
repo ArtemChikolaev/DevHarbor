@@ -3,13 +3,20 @@ import Foundation
 import Testing
 @testable import DevHarbor
 
+// Visiting History can reconcile pending Xcode reports. Never open the user's journal in tests.
+@MainActor
+func isolatedModel() -> Model {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    return Model(inventory: Inventory(home: dir, roots: [dir]), journal: Journal(directory: dir))
+}
+
 @MainActor
 @Test func scanningSurvivesNavigation() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: dir) }
     try Data(repeating: 1, count: 65536).write(to: dir.appending(path: "sample"))
-    let model = Model()
+    let model = isolatedModel()
     model.analyze(dir, newRoot: true)
     #expect(model.busy)
     model.navigate(.history)
@@ -25,7 +32,7 @@ import Testing
 
 @MainActor
 @Test func cancelledScanStaysStoppedUntilExplicitRefresh() async throws {
-    let model = Model()
+    let model = isolatedModel()
     let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: url) }
@@ -63,7 +70,7 @@ import Testing
 
 @MainActor
 @Test func cleanupMarksExistingDiskSnapshotStaleUntilExplicitRefresh() async throws {
-    let model = Model()
+    let model = isolatedModel()
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -123,7 +130,7 @@ import Testing
 
 @MainActor
 @Test func sharedOverviewAndCancelledSearchDoNotRestart() {
-    let model = Model()
+    let model = isolatedModel()
     model.loadIfNeeded()
     model.navigate(.caches)
     #expect(model.busy)

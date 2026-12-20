@@ -79,6 +79,26 @@ private struct RuntimeView: View {
             if let path = report.developer {
                 Text("Активная установка • " + path).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
+            if !report.assets.isEmpty {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(report.assets) { asset in
+                            HStack {
+                                Text("iOS \(asset.version) • \(asset.build)").fontWeight(.medium)
+                                Text(asset.url.lastPathComponent).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(asset.bytes.size).monospacedDigit()
+                                Reveal(url: asset.url)
+                            }.help(asset.url.path)
+                        }
+                        Text("Эти DMG хранятся в MobileAsset. Xcode не показывает их как установленные среды. macOS управляет файлами, в очистку они не включены.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.top, 6)
+                } label: {
+                    Label("Системные DMG без установленной среды • \(report.assetBytes.size)", systemImage: "lock.fill")
+                        .font(.headline)
+                }.panel(12)
+            }
             if !report.notes.isEmpty {
                 DisclosureGroup("Замечания • \(report.notes.count)") {
                     ScrollView { Text(report.notes.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 75)
@@ -124,7 +144,7 @@ private struct RuntimeView: View {
                         Glyph(name: "shippingbox.fill", color: .indigo)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(group.name).font(.headline)
-                            Text(group.build + " • " + group.status).font(.callout).foregroundStyle(.secondary)
+                            Text(group.build == "—" ? group.status : group.build + " • " + group.status).font(.callout).foregroundStyle(.secondary)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {
@@ -143,6 +163,10 @@ private struct RuntimeView: View {
                         .accessibilityLabel("Удалить среду " + group.name)
                         .help("Удалить только среду " + group.name)
                     }
+                } else if group.build == "—", group.devices.contains(where: { $0.missingRuntime }) {
+                    Button("Удалить устройства…") { model.showDevices(group.identifier, missing: true) }
+                        .accessibilityLabel("Удалить устройства • " + group.name)
+                        .help("Откроется список для отдельного выбора и подтверждения")
                 } else if group.build != "—" {
                     Text("Только в Xcode").font(.callout).foregroundStyle(.secondary)
                         .help("Не удалось подтвердить возможность безопасного удаления через simctl.")

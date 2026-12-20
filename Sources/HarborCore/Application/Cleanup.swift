@@ -98,6 +98,9 @@ package struct Cleanup: Sendable {
                     identity = key
                 } else {
                     try resources.delete(item) { attempted = true }
+                    if case .runtime(let target) = item.operation {
+                        try await resources.confirmRuntimeDeletion(target)
+                    }
                     destination = nil
                     identity = nil
                 }

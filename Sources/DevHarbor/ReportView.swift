@@ -15,12 +15,27 @@ extension CleanupReport.State {
 
 extension CleanupReport {
     var summary: String {
+        if pendingRuntime { return "Ожидаем подтверждения Xcode" }
+        if success && runtimeUUID != nil { return "\(rows[0].title) • Среда удалена из Xcode" }
         let result = !finished ? "Прервано" : stopped ? "Остановлено" : !success ? "Требует проверки" :
             rows.first?.permanent == true ? "Удалено без возврата" : "Перемещено в Корзину"
         return "\(result) • \(completed) из \(rows.count)"
     }
 
+    var runtimeDetails: [String] {
+        guard runtimeUUID != nil else { return [] }
+        var lines: [String] = []
+        if pendingRuntime { lines.append("Позже обновите раздел Xcode или историю. Команда удаления не повторится.") }
+        if let date = runtimeCheckedAt { lines.append("Проверено • " + date.formatted()) }
+        if let bytes = retainedAssetBytes { lines.append("Системный DMG сохранён macOS • " + bytes.size) }
+        if let count = remainingDevices, count > 0 {
+            lines.append("Остались симуляторы • \(count)" + (remainingDeviceBytes.map { " • " + $0.size } ?? ""))
+        }
+        return lines
+    }
+
     var estimate: String {
+        if runtimeUUID != nil { return "Размер среды • " + (rows[0].bytes?.size ?? "—") }
         guard rows.first?.permanent == true else { return "В Корзину ≈ " + trashedBytes.size }
         let removed = rows.filter { $0.state == .removed }
         guard !removed.isEmpty, removed.allSatisfy({ $0.bytes != nil }) else { return "Без Корзины" }
@@ -32,6 +47,7 @@ extension CleanupReport {
         if let freeDelta {
             lines.append("Изменение свободного места • " + (freeDelta < 0 ? "−" : "+") + Int64(clamping: freeDelta.magnitude).size)
         }
+        lines += runtimeDetails
         lines += issues
         for row in rows {
             lines.append([row.state.label, row.category, row.title, row.bytes?.size, row.id, row.reason].compactMap { $0 }.joined(separator: " • "))
@@ -52,11 +68,14 @@ struct ReportView: View {
             Text(report.summary).foregroundStyle(report.success ? Color.teal : .orange).font(.headline)
             Text(report.date.formatted() + " • " + report.estimate)
             if let delta = report.freeDelta {
-                Text("Свободное место на Mac • " + (delta < 0 ? "−" : "+") + Int64(clamping: delta.magnitude).size)
+                Text("Изменение свободного места за время операции • " + (delta < 0 ? "−" : "+") + Int64(clamping: delta.magnitude).size)
                 Text("Оценка зависит от других процессов, снимков APFS и общих блоков.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             List {
+                ForEach(report.runtimeDetails, id: \.self) { detail in
+                    Text(detail).textSelection(.enabled)
+                }
                 ForEach(Array(report.issues.enumerated()), id: \.offset) { _, issue in
                     Text(issue).foregroundStyle(.orange).textSelection(.enabled)
                 }
@@ -65,12 +84,12 @@ struct ReportView: View {
                         HStack {
                             Text(row.title).fontWeight(.semibold)
                             Spacer()
-                            Text(row.state.label).foregroundStyle(row.state == .trash || row.state == .removed ? Color.teal : .orange)
+                            Text(report.pendingRuntime ? "Ожидает подтверждения" : row.state.label).foregroundStyle(row.state == .trash || row.state == .removed ? Color.teal : .orange)
                             if let bytes = row.bytes { Text(bytes.size).monospacedDigit() }
                         }
                         if let category = row.category { Text(category).font(.caption).foregroundStyle(.secondary) }
                         Text(row.id).foregroundStyle(.secondary).textSelection(.enabled)
-                        if let reason = row.reason { Text(reason).textSelection(.enabled) }
+                        if let reason = row.reason, !report.pendingRuntime { Text(reason).textSelection(.enabled) }
                     }.padding(.vertical, 6)
                 }
             }.listStyle(.plain).panel()
@@ -80,6 +99,15 @@ struct ReportView: View {
                     copied = NSPasteboard.general.setString(report.details, forType: .string)
                 }
                 Spacer()
+                if report.runtimeUUID != nil {
+                    Button("К средам Xcode") {
+                        dismiss()
+                        model.xcodePane = .runtimes
+                        model.navigate(.xcode)
+                        model.query = ""
+                        model.reload()
+                    }
+                }
                 if model.page != .history && report.completed > 0 {
                     Button("В историю") { dismiss(); model.openHistory(report) }
                 }

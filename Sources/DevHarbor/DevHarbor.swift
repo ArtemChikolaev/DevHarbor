@@ -106,7 +106,8 @@ struct MainView: View {
                             model.stopRequested = true
                         }.disabled(model.stopRequested)
                     } else {
-                        ProgressView("Выполняем операцию…")
+                        ProgressView(model.page == .xcode && model.xcodePane == .runtimes ?
+                                     "Удаляем среду и ждём подтверждения Xcode…" : "Выполняем операцию…")
                     }
                 }.padding(30)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))

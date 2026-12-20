@@ -22,7 +22,8 @@ package struct Cleanup: Sendable {
     }
 
     package func perform(_ items: [Candidate], app: Application? = nil,
-                         isRunning: @Sendable (Application) -> Bool = { _ in false }) -> Outcome {
+                         systemMove: (@Sendable (URL, Identity) async throws -> URL)? = nil,
+                         isRunning: @Sendable (Application) -> Bool = { _ in false }) async -> Outcome {
         if let app {
             guard (try? inventory.application(at: app.url)) == app else {
                 return Outcome(failure: "Пакет изменился. Повторите проверку.")
@@ -31,6 +32,16 @@ package struct Cleanup: Sendable {
                 guard let apps = try? inventory.applications(),
                       !apps.contains(where: { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() })
                 else { return Outcome(failure: "Найдена другая копия приложения. Обновите список.") }
+            }
+        }
+        let services = items.filter { $0.risk == .service }
+        if !services.isEmpty {
+            guard let app, items.first?.id == app.id else {
+                return Outcome(failure: "Файл автозапуска можно убрать только вместе с приложением.")
+            }
+            let linked = Set(Installation.services(for: app, home: .homeDirectory).map(\.path))
+            guard services.allSatisfy({ linked.contains($0.id) }) else {
+                return Outcome(failure: "Список служб изменился. Обновите список.")
             }
         }
         var outcome = Outcome()
@@ -52,7 +63,11 @@ package struct Cleanup: Sendable {
                             try inventory.checkCache(item, at: url, open: openFiles)
                         }
                     }
-                    destination = try trash.move(url, expected: key)
+                    if let systemMove, item.id == app?.id || item.risk == .service {
+                        destination = try await systemMove(url, key)
+                    } else {
+                        destination = try trash.move(url, expected: key)
+                    }
                     identity = key
                 } else {
                     try resources.delete(item)

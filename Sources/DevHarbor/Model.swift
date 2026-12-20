@@ -131,7 +131,7 @@ final class Model {
         catch { message = error.localizedDescription }
     }
 
-    private func start<T: Sendable>(_ operation: @Sendable @escaping () throws -> T,
+    private func start<T: Sendable>(_ operation: @Sendable @escaping () async throws -> T,
                                     finish: @escaping (T) -> Void) {
         work?.cancel()
         loading = true
@@ -246,7 +246,7 @@ final class Model {
         let shared = apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
         start({ [inventory] in try inventory.related(to: app, sharedID: shared) }) { result in
             self.findings = result
-            self.selected = Set(result.items.filter { $0.risk != .possible }.map(\.id))
+            self.selected = Set(result.items.filter { $0.risk != .possible && $0.risk != .service }.map(\.id))
         }
     }
 
@@ -273,7 +273,14 @@ final class Model {
 
     func toggle(_ id: String) {
         guard visibleResources.contains(where: { $0.id == id && $0.blockedReason == nil }) else { return }
-        if !selected.insert(id).inserted { selected.remove(id) }
+        if let app = current, findings.items.contains(where: { $0.id == id && $0.risk == .service }),
+           !selected.contains(app.id) { return }
+        if !selected.insert(id).inserted {
+            selected.remove(id)
+            if id == current?.id {
+                selected.subtract(findings.items.filter { $0.risk == .service }.map(\.id))
+            }
+        }
     }
 
     func perform() {
@@ -282,7 +289,7 @@ final class Model {
         let app = current
         changing = true
         start({ [inventory] in
-            Cleanup(inventory: inventory).perform(items, app: app) {
+            await Cleanup(inventory: inventory).perform(items, app: app, systemMove: WorkspaceTrash.move) {
                 !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty
             }
         }) { outcome in

@@ -66,6 +66,7 @@ package enum Risk: String, Sendable {
     case cache = "Кэш"
     case data = "Данные"
     case possible = "По имени"
+    case service = "Автозапуск"
     case permanent = "Без возврата"
 }
 

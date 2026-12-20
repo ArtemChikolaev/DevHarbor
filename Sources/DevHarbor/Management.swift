@@ -228,15 +228,17 @@ struct FindingsView: View {
         let color: Color = switch item.risk {
         case .cache, .disposable: .teal
         case .data: model.page == .caches ? .orange : .indigo
-        case .possible, .review: .orange
+        case .possible, .review, .service: .orange
         case .permanent: .orange
         }
+        let disabled = item.blockedReason != nil ||
+            (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
         let badge = item.blockedReason ?? (model.page == .caches
             ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue)
         return HStack(spacing: 9) {
             Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },
                                              set: { _ in model.toggle(item.id) }))
-                .labelsHidden().toggleStyle(.checkbox).disabled(item.blockedReason != nil)
+                .labelsHidden().toggleStyle(.checkbox).disabled(disabled)
             Button { model.toggle(item.id) } label: {
                 HStack(spacing: 10) {
                     Glyph(name: item.icon, color: color)
@@ -257,7 +259,7 @@ struct FindingsView: View {
                         .background(color.opacity(0.10), in: Capsule())
                     if let bytes = item.bytes { Text(bytes.size).monospacedDigit().frame(minWidth: 75, alignment: .trailing) }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(item.blockedReason != nil)
+            }.buttonStyle(.plain).disabled(disabled)
                 .help([item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
             if let url = item.url { Reveal(url: url) }
         }.padding(.vertical, model.page == .applications ? 14 : 11)
@@ -277,6 +279,14 @@ struct Review: View {
                  ? "Штатная команда удалит выбранные ресурсы вместе с их данными. Отменить это действие нельзя."
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
+            if let app = model.current, model.selected.contains(app.id) {
+                Text("macOS может запросить подтверждение администратора. Если пакет останется на месте, связанные файлы будут сохранены.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if model.findings.items.contains(where: { $0.risk == .service }) {
+                    Text("Обнаружена служба. Неотмеченные файлы автозапуска останутся. Запущенную службу может потребоваться остановить через деинсталлятор разработчика или перезагрузить Mac.")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(model.chosen) { item in
@@ -335,7 +345,10 @@ struct HistoryView: View {
                                 Spacer()
                                 Text(record.date.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary)
                                 if record.restored { Text("Восстановлено").foregroundStyle(.teal) }
-                                else if record.trashed != nil {
+                                else if let file = record.trashed, record.original?.path.hasPrefix("/Library/") == true {
+                                    Button("В Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                                        .help("Восстановите файл автозапуска через Finder с правами администратора")
+                                } else if record.trashed != nil {
                                     Button("Восстановить") { model.restore(record) }
                                 }
                             }.frame(height: 65)

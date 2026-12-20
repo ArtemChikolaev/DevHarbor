@@ -216,6 +216,16 @@ package struct Inventory: Sendable {
                 Rule("Library/Saved Application State/\(id).savedState", "Состояние окон", id, "macwindow", .data),
                 Rule("Library/Application Scripts/\(id)", "Сценарии", id, "terminal.fill", .data)
             ]
+            if let package = Installation.packageID(for: app) {
+                rules.append(Rule("Library/Preferences/\(package).plist", "Настройки установщика", package,
+                                  "slider.horizontal.3", .possible))
+                rules.append(Rule("Library/Caches/\(package)", "Кэш установщика", package, "archivebox", .possible))
+                let parts = package.split(separator: ".")
+                if parts.count == 3, let first = parts.first, let last = parts.last, last.count > 2 {
+                    rules.append(Rule("Library/Caches/\(last).\(first.uppercased())/\(last)", "Кэш приложения",
+                                      package, "archivebox", .possible))
+                }
+            }
             for name in [app.name, app.bundleName].compactMap({ $0 }) {
                 guard name.count > 2, !name.hasPrefix("."), !name.contains("/"),
                       name.rangeOfCharacter(from: .controlCharacters) == nil,
@@ -227,6 +237,12 @@ package struct Inventory: Sendable {
                 }
             }
             result = try collect(rules, includeEmpty: true)
+        }
+        for file in Installation.services(for: app, home: home) {
+            guard let key = try? trash.identity(file), let size = try? meter.size(file) else { continue }
+            result.items.insert(Candidate(title: file.lastPathComponent, subtitle: "Служба может работать до перезагрузки",
+                                          icon: "gearshape.2", bytes: size.bytes, risk: .service,
+                                          operation: .trash(file, key), activity: .modified(size.newestModification)), at: 0)
         }
         result.items.insert(bundle, at: 0)
         return result

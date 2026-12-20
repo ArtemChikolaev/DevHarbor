@@ -9,7 +9,7 @@ private struct FakeCLI: CommandRunning {
     }
 }
 
-@Test func dockerGroupsTagsAndUsesCompleteIdentifierWithoutForce() throws {
+@Test func dockerGroupsTagsAndUsesCompleteIdentifierWithoutForce() async throws {
     let id = "sha256:" + String(repeating: "b", count: 64)
     let mock = FakeCLI { tool, args in
         #expect(tool == .docker)
@@ -28,23 +28,23 @@ private struct FakeCLI: CommandRunning {
     #expect(images.count == 1)
     #expect(images.first?.activity?.source == .created)
     #expect(images.first?.title == "demo:latest, demo:v1")
-    let result = Cleanup(resources: resources).perform(images)
+    let result = await Cleanup(resources: resources).perform(images)
     #expect(result.receipts.count == 1)
     #expect(result.receipts.first?.trashed == nil)
 }
 
-@Test func refusesStaleDockerSelection() {
+@Test func refusesStaleDockerSelection() async {
     let mock = FakeCLI { _, args in
         #expect(args.starts(with: ["image", "ls"]))
         return ""
     }
     let item = Candidate(title: "Gone", subtitle: "", icon: "", bytes: nil, risk: .permanent, operation: .image("all"))
-    let result = Cleanup(resources: Resources(cli: mock)).perform([item])
+    let result = await Cleanup(resources: Resources(cli: mock)).perform([item])
     #expect(result.receipts.isEmpty)
     #expect(result.failures.count == 1)
 }
 
-@Test func excludesBootedDevicesAndRechecksShutdown() throws {
+@Test func excludesBootedDevicesAndRechecksShutdown() async throws {
     let id = UUID()
     let booted = UUID()
     let cli = FakeCLI { tool, args in
@@ -66,7 +66,7 @@ private struct FakeCLI: CommandRunning {
     #expect(items.first?.subtitle == "iOS 26.5")
     #expect(items.first?.activity?.source == .launch)
     #expect(items.first?.isStaleDevice() == true)
-    #expect(Cleanup(resources: resources).perform(items).receipts.count == 1)
+    #expect(await Cleanup(resources: resources).perform(items).receipts.count == 1)
     let stale = Candidate(title: "Active", subtitle: "", icon: "", bytes: nil,
                           risk: .permanent, operation: .simulator(booted))
     #expect(throws: HarborError.self) { try resources.delete(stale) }

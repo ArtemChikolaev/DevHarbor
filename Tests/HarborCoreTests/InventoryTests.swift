@@ -79,7 +79,7 @@ final class Sandbox {
     #expect(names == ["Notes"])
 }
 
-@Test func relatedFilesHaveSeparateConfidenceAndDuplicateProtection() throws {
+@Test func relatedFilesHaveSeparateConfidenceAndDuplicateProtection() async throws {
     let box = try Sandbox()
     let app = try box.inventory.application(at: box.bundle("Notes"))
     try box.file("Library/Caches/example.notes/data")
@@ -93,16 +93,16 @@ final class Sandbox {
     #expect(matches.first?.url == app.url)
     #expect(try box.inventory.related(to: app, sharedID: true).items.count == 1)
     try box.bundle("Other")
-    let result = Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app)
+    let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app)
     #expect(result.receipts.isEmpty)
     #expect(result.failures.count == 1)
 }
 
-@Test func refusesRunningApp() throws {
+@Test func refusesRunningApp() async throws {
     let box = try Sandbox()
     let app = try box.inventory.application(at: box.bundle("Notes"))
     let matches = try box.inventory.related(to: app, sharedID: false).items
-    let result = Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app) { _ in true }
+    let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app, isRunning: { _ in true })
     #expect(result.failures.count == 1)
     #expect(FileManager.default.fileExists(atPath: app.url.path))
 }
@@ -168,4 +168,36 @@ final class Sandbox {
                         identity: try Trash().identity(staged))
     try Trash(home: box.home).restore(entry)
     #expect(FileManager.default.fileExists(atPath: target.path))
+}
+
+@Test func systemMoveFailurePreservesRelatedFiles() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Demo"))
+    let data = try box.file("Library/Caches/example.notes/file")
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    #expect(items.count == 2)
+    let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(
+        items, app: app, systemMove: { url, _ in
+            #expect(url == app.url)
+            throw CocoaError(.fileWriteNoPermission)
+        })
+    #expect(result.receipts.isEmpty && result.failures.count == 1)
+    #expect(FileManager.default.fileExists(atPath: data.path))
+}
+
+@Test func onlyLaunchItemsPointingInsideTheBundleAreRecognized() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Demo"))
+    let base = "Library/LaunchAgents/"
+    let program = app.url.path + "/Contents/MacOS/Worker"
+    for (index, path) in [program, program + "/../../../../Outside", "/bin/sh", program + "/../Bad"].enumerated() {
+        let file = try box.file(base + "worker\(index).plist")
+        try PropertyListSerialization.data(fromPropertyList: ["ProgramArguments": [path, program]],
+                                            format: .xml, options: 0).write(to: file)
+    }
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    let matches = items.filter { $0.risk == .service }
+    #expect(matches.map(\.title) == ["worker0.plist"])
+    let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app)
+    #expect(result.receipts.isEmpty && result.failures.count == 1)
 }

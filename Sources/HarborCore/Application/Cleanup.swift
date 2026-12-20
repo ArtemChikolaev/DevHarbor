@@ -1,6 +1,8 @@
 import Foundation
 
 package struct Outcome: Sendable {
+    package var restoreStates: [UUID: Receipt.RestoreState] = [:]
+    package var completedIDs = Set<String>()
     package var receipts: [Receipt] = []
     package var failures: [String] = []
 
@@ -67,7 +69,9 @@ package struct Cleanup: Sendable {
                 let receipt = Receipt(id: UUID(), date: Date(), title: item.title, bytes: item.bytes,
                                       original: item.url, trashed: destination, identity: identity,
                                       batchID: batchID, batchTitle: batchTitle)
+                outcome.completedIDs.insert(item.id)
                 outcome.receipts.append(receipt)
+                if destination != nil { outcome.restoreStates[receipt.id] = receipt.restoreState }
                 do { try record?(receipt) }
                 catch {
                     outcome.failures.append("Операция выполнена, но запись истории прервана. \(error.localizedDescription)")

@@ -60,22 +60,54 @@ extension Collection where Element == Candidate {
 @MainActor @Observable
 final class Model {
     var page: Page = .overview
+    private let sessions = Dictionary(uniqueKeysWithValues: Page.allCases.map { ($0, SearchSession()) })
+    private func session(for page: Page) -> SearchSession {
+        sessions[page == .overview ? .caches : page]!
+    }
+    private var session: SearchSession { session(for: page) }
+    var findings: Findings {
+        get { session.findings }
+        set { session.findings = newValue }
+    }
+    var age: AgeFilter {
+        get { session.age }
+        set { session.age = newValue; filtersChanged() }
+    }
+    var query: String {
+        get { session.query }
+        set { session.query = newValue; filtersChanged() }
+    }
     var includeDownloads = false
-    var hideRecent = false { didSet { filtersChanged() } }
     var projectFolder: URL?
+    private var scannedDownloads = false
+    private var scannedProject: URL?
+    var scopeChanged: Bool {
+        page == .junk && (includeDownloads != scannedDownloads || projectFolder != scannedProject)
+    }
+    private var recentHidden = false
+    var hideRecent: Bool {
+        get { page == .junk && recentHidden }
+        set { recentHidden = newValue; filtersChanged() }
+    }
+    private var runtimeMissing = false
+    var missingOnly: Bool {
+        get { page == .simulators && runtimeMissing }
+        set { runtimeMissing = newValue; filtersChanged() }
+    }
     var volume = Volume.startup()
-    var findings = Findings()
     var cacheSummary: [CacheSection]?
     var apps: [Application] = []
-    var current: Application?
-    var age = AgeFilter.all { didSet { filtersChanged() } }
-    var missingOnly = false { didSet { filtersChanged() } }
-    var query = "" { didSet { filtersChanged() } }
+    private var inspected: Application?
+    private var related: [Application: Findings] = [:]
+    var current: Application? {
+        get { page == .applications ? inspected : nil }
+        set { inspected = newValue }
+    }
 
     private func filtersChanged() {
         if page == .applications {
             if let current, !filteredApps.contains(current) {
-                stopLoading()
+                session.stop(cancelled: false)
                 self.current = nil
                 findings = Findings()
                 selected = []
@@ -154,20 +186,22 @@ final class Model {
     var history: [Receipt] = []
     var restoreStates: [UUID: Receipt.RestoreState] = [:]
     let disk = DiskSession()
-    private var loading = false
-    var busy: Bool { page == .disk ? disk.busy : loading }
-    var problem: String? { page == .disk ? disk.problem : loadingError }
+    func scanning(_ tab: Page) -> Bool { tab == .disk ? disk.busy : session(for: tab).busy }
+    func scanningInBackground(_ tab: Page) -> Bool {
+        tab != page && session(for: tab) !== session && scanning(tab)
+    }
+    var busy: Bool { scanning(page) }
+    var problem: String? { page == .disk ? disk.problem : session.problem }
+    var cancelled: Bool { page != .disk && session.cancelled }
+    var stale: Bool { page != .disk && session.stale }
     var changing = false
     var completed = 0
     var batchCount = 0
     var stopRequested = false
-    var cancelled = false
     var confirmation = false
     var clearHistory = false
     var message: String?
     var status: String?
-    private var loadingError: String?
-    private var work: Task<Void, Never>?
     private let inventory: Inventory
     private let resources = Resources()
     private let journal: Journal
@@ -183,92 +217,66 @@ final class Model {
         self.journal = journal
     }
 
-    private func start<T: Sendable>(_ operation: @Sendable @escaping () async throws -> T,
-                                    finish: @escaping (T) -> Void) {
-        work?.cancel()
-        loading = true
-        cancelled = false
-        loadingError = nil
-        work = Task {
-            let job = Task.detached(priority: .userInitiated, operation: operation)
-            do {
-                let value = try await withTaskCancellationHandler {
-                    try await job.value
-                } onCancel: { job.cancel() }
-                guard !Task.isCancelled else { return }
-                loading = false
-                finish(value)
-            } catch {
-                guard !Task.isCancelled else { return }
-                loading = false
-                loadingError = error.localizedDescription
-            }
-        }
-    }
-
     func stop() {
         guard !changing else { return }
         if page == .disk { disk.stop() }
-        else { stopLoading(); cancelled = true }
-    }
-
-    private func stopLoading() {
-        work?.cancel()
-        loading = false
-        loadingError = nil
+        else { session.stop() }
     }
 
     func navigate(_ destination: Page) {
-        guard !changing else { return }
-        guard page != destination else { return }
-        stopLoading()
-        cancelled = false
-        page = destination
-        current = nil
-        query = ""
-        age = .all
-        missingOnly = false
-        hideRecent = false
+        guard !changing, page != destination else { return }
         status = nil
         selected = []
-        findings = Findings()
-        if page != .disk { reload() }
+        page = destination
+        loadIfNeeded()
+    }
+
+    func loadIfNeeded() {
+        if page != .disk && !session.started { reload() }
     }
 
     func reload() {
         guard !changing else { return }
         volume = Volume.startup()
         selected = []
-        cancelled = false
+        let target = session
+        target.stale = false
         findings = Findings()
         switch page {
         case .tools:
-            start({ [inventory] in try inventory.tools() }) { self.findings = $0 }
+            target.start({ [inventory] in try inventory.tools() }) { target.findings = $0 }
         case .overview, .caches:
             cacheSummary = nil
-            start({ [inventory] in try inventory.caches() }) { result in
+            target.start({ [inventory] in try inventory.caches() }) { result in
                 self.cacheSummary = CacheSection.sections(result.items)
-                self.findings = result
+                target.findings = result
             }
         case .junk:
-            start({ [includeDownloads, projectFolder] in
+            scannedDownloads = includeDownloads
+            scannedProject = projectFolder
+            target.start({ [includeDownloads, projectFolder] in
                 try JunkFinder().find(downloads: includeDownloads, project: projectFolder)
-            }) { self.findings = $0 }
+            }) { target.findings = $0 }
         case .disk:
             disk.refresh()
         case .applications:
+            related.removeAll()
+            apps = []
             let previous = current
             current = nil
-            start({ [inventory] in try inventory.applications() }) { list in
+            target.start({ [inventory] in try inventory.applications() }) { list in
                 self.apps = list
-                if let previous, let updated = self.filteredApps.first(where: { $0.id == previous.id }) { self.inspect(updated) }
+                if let previous, let updated = list.first(where: { $0.id == previous.id }),
+                   self.page != .applications || self.filteredApps.contains(updated) {
+                    self.inspect(updated)
+                }
             }
         case .docker:
-            start({ [resources] in try resources.docker() }) { self.findings = $0 }
+            target.start({ [resources] in try resources.docker() }) { target.findings = $0 }
         case .simulators:
-            start({ [resources] in try resources.simulators() }) { self.findings = $0 }
+            target.start({ [resources] in try resources.simulators() }) { target.findings = $0 }
         case .history:
-            start({ [journal] in
+            target.start({ [journal] in
                 let records = try journal.loadForRestore()
                 var states: [UUID: Receipt.RestoreState] = [:]
                 for record in records where !record.restored && record.trashed != nil {
@@ -296,7 +304,7 @@ final class Model {
         panel.prompt = "Добавить папку проектов"
         if panel.runModal() == .OK, let url = panel.url {
             projectFolder = url
-            reload()
+            selected = []
         }
     }
 
@@ -309,13 +317,21 @@ final class Model {
     }
 
     func inspect(_ app: Application) {
-        current = app
-        findings = Findings()
-        selected = []
+        let target = session(for: .applications)
+        inspected = app
+        target.stop(cancelled: false)
+        if page == .applications { selected = [] }
+        if let result = related[app] {
+            target.findings = result
+            if page == .applications { selected = [app.id] }
+            return
+        }
+        target.findings = Findings()
         let shared = apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
-        start({ [inventory] in try inventory.related(to: app, sharedID: shared) }) { result in
-            self.findings = result
-            self.selected = [app.id]
+        target.start({ [inventory] in try inventory.related(to: app, sharedID: shared) }) { result in
+            self.related[app] = result
+            target.findings = result
+            if self.page == .applications { self.selected = [app.id] }
         }
     }
 
@@ -354,7 +370,7 @@ final class Model {
 
     func perform() {
         let items = chosen
-        guard !changing, !items.isEmpty else { return }
+        guard !changing, !busy, !scopeChanged, !items.isEmpty else { return }
         let app = current
         let title = batchTitle
         completed = 0
@@ -365,7 +381,7 @@ final class Model {
             guard let self else { return false }
             return await self.updateProgress(index)
         }
-        start({ [inventory, journal] in
+        session.start({ [inventory, journal] in
             do { try journal.prepare() }
             catch { return Outcome(failure: "История недоступна. Операция отменена. \(error.localizedDescription)") }
             var result = await Cleanup(inventory: inventory).perform(items, app: app, batchTitle: title, shouldProceed: proceed,
@@ -381,16 +397,40 @@ final class Model {
             self.changing = false
             self.batchCount = 0
             if !outcome.receipts.isEmpty {
-                self.history.insert(contentsOf: outcome.receipts, at: 0)
-                self.disk.markStale()
+                self.recordChanges(outcome)
             }
             let summary = "Обработано объектов: \(outcome.receipts.count) из \(items.count)"
             if !outcome.failures.isEmpty {
                 self.message = ([summary] + outcome.failures + [self.message].compactMap { $0 }).joined(separator: "\n")
             }
             self.status = self.stopRequested ? "Остановлено • " + summary : (outcome.receipts.isEmpty ? nil : summary)
-            self.reload()
+            self.selected = []
         }
+    }
+
+    private func markSnapshotsStale() {
+        disk.markStale()
+        volume = Volume.startup()
+        for (page, search) in sessions where search.started && page != .history {
+            search.stale = true
+        }
+    }
+
+    private func recordChanges(_ outcome: Outcome) {
+        markSnapshotsStale()
+        let removed = outcome.completedIDs
+        for search in sessions.values {
+            search.findings.items.removeAll { removed.contains($0.id) }
+        }
+        if cacheSummary != nil { cacheSummary = CacheSection.sections(session(for: .caches).findings.items) }
+        apps.removeAll { removed.contains($0.id) }
+        if let inspected, removed.contains(inspected.id) { self.inspected = nil }
+        related.removeAll()
+        // A history read started before the operation could overwrite new receipts.
+        let log = session(for: .history)
+        if log.busy { log.stop() }
+        history.insert(contentsOf: outcome.receipts, at: 0)
+        restoreStates.merge(outcome.restoreStates) { _, latest in latest }
     }
 
     private func updateProgress(_ index: Int) -> Bool {
@@ -402,12 +442,12 @@ final class Model {
         guard !changing, !plan.pending.isEmpty else { return }
         changing = true
         status = nil
-        start({ [journal] in
+        session.start({ [journal] in
             do { try plan.perform(journal: journal); return "" }
             catch { return error.localizedDescription }
         }) { problem in
             self.changing = false
-            self.disk.markStale()
+            self.markSnapshotsStale()
             if problem.isEmpty {
                 self.status = "Восстановлено • " + plan.bundle.lastPathComponent
             } else {
@@ -420,7 +460,7 @@ final class Model {
     func restore(_ receipt: Receipt) {
         guard !changing else { return }
         changing = true
-        start({ [journal] in
+        session.start({ [journal] in
             var moved = false
             do {
                 var history = try journal.load()
@@ -440,8 +480,7 @@ final class Model {
             if let index = self.history.firstIndex(where: { $0.id == receipt.id }) {
                 self.history[index].restored = true
             }
-            self.disk.markStale()
-            self.volume = Volume.startup()
+            self.markSnapshotsStale()
             self.status = "Восстановлено • " + receipt.title
         }
     }
@@ -449,7 +488,7 @@ final class Model {
     func eraseHistory() {
         guard !changing else { return }
         changing = true
-        start({ [journal] in
+        session.start({ [journal] in
             do { try journal.save([]); return "" }
             catch { return error.localizedDescription }
         }) { error in

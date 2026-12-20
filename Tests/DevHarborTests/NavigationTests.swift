@@ -1,4 +1,5 @@
 import Foundation
+@testable import HarborCore
 import Testing
 @testable import DevHarbor
 
@@ -80,4 +81,80 @@ import Testing
     #expect(model.cancelled && !model.busy)
     model.navigate(.disk)
     #expect(!model.cancelled && model.disk.cancelled)
+}
+
+@MainActor
+@Test func tabsKeepIndependentResultsUntilRefresh() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = Model(inventory: Inventory(home: dir, roots: [dir]), journal: Journal(directory: dir))
+    model.navigate(.applications)
+    model.navigate(.history)
+    #expect(model.scanningInBackground(.applications))
+    for _ in 0..<500 where model.busy || model.scanning(.applications) {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!model.busy && model.history.isEmpty)
+    model.navigate(.applications)
+    #expect(!model.busy && model.apps.isEmpty)
+    model.query = "QA"
+    let bundle = dir.appending(path: "QA.app/Contents")
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "qa.bundle"], format: .xml, options: 0)
+        .write(to: bundle.appending(path: "Info.plist"))
+    model.navigate(.history)
+    #expect(!model.busy && model.query.isEmpty)
+    model.navigate(.applications)
+    #expect(!model.busy && model.query == "QA" && model.apps.isEmpty)
+    model.reload()
+    #expect(model.busy)
+    for _ in 0..<500 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    let app = try #require(model.apps.first)
+    model.inspect(app)
+    for _ in 0..<500 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(model.problem == nil)
+    model.navigate(.history)
+    model.navigate(.applications)
+    #expect(!model.busy && model.current == app)
+    model.inspect(app)
+    #expect(!model.busy && model.chosen.first?.id == app.id)
+}
+
+@MainActor
+@Test func sharedOverviewAndCancelledSearchDoNotRestart() {
+    let model = Model()
+    model.loadIfNeeded()
+    model.navigate(.caches)
+    #expect(model.busy)
+    model.stop()
+    model.navigate(.overview)
+    #expect(!model.busy && model.cancelled)
+    model.navigate(.tools)
+    model.stop()
+    model.navigate(.disk)
+    model.navigate(.tools)
+    #expect(!model.busy && model.cancelled)
+    model.reload()
+    #expect(model.busy && !model.cancelled)
+    model.stop()
+}
+
+@MainActor
+@Test func revisitingFolderUsesCachedListing() async throws {
+    let disk = DiskSession()
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let sub = root.appending(path: "sub")
+    try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for url in [root, sub] {
+        disk.analyze(url)
+        for _ in 0..<100 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    disk.back()
+    disk.analyze(sub)
+    #expect(!disk.busy && disk.scan != nil)
+    disk.refresh()
+    #expect(disk.busy)
+    disk.stop()
 }

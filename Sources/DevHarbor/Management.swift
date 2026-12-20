@@ -71,12 +71,12 @@ struct FindingsView: View {
             if model.page == .junk {
                 HStack {
                     Toggle("Включить Загрузки", isOn: $model.includeDownloads)
-                        .onChange(of: model.includeDownloads) { model.reload() }
+                        .onChange(of: model.includeDownloads) { model.selected = [] }
                     Toggle("Скрыть за последние 7 дней", isOn: $model.hideRecent)
                     Spacer()
                     if let project = model.projectFolder {
                         Text(project.lastPathComponent).lineLimit(1).help(project.path)
-                        Button { model.projectFolder = nil; model.reload() } label: {
+                        Button { model.projectFolder = nil; model.selected = [] } label: {
                             Image(systemName: "xmark.circle.fill")
                         }.buttonStyle(.borderless).help("Исключить проекты")
                     }
@@ -85,7 +85,10 @@ struct FindingsView: View {
                     }
                 }
             }
-            if let issue = model.problem {
+            if model.scopeChanged {
+                Placeholder(icon: "arrow.clockwise", title: "Область поиска изменилась",
+                            detail: "Нажмите «Обновить», чтобы применить новые параметры.")
+            } else if let issue = model.problem {
                 Placeholder(icon: "exclamationmark.triangle", title: "Список недоступен", detail: issue)
             } else if model.busy {
                 Placeholder(icon: model.page.symbol, title: "Собираем данные…")

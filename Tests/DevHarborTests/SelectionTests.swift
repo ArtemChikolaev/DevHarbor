@@ -108,7 +108,9 @@ import Testing
     model.toggle("avd:Pkg")
     model.setSafeTools(false, group: "Tools")
     #expect(model.chosen.map(\.title) == ["Pkg"])
+    let cacheResults = model.findings
     model.page = .junk
+    model.findings = cacheResults
     model.query = "Index"
     model.selectAvailableCaches()
     #expect(model.chosen.map(\.title) == ["Index"])

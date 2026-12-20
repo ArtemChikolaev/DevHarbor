@@ -4,13 +4,9 @@ import Observation
 
 @MainActor @Observable
 final class DiskSession {
-    private struct Parent {
-        let url: URL
-        let scan: Scan?
-    }
-
     private let scanner: any Measuring
-    private var parents: [Parent] = []
+    private var parents: [URL] = []
+    private var snapshots: [URL: Scan] = [:]
     private var job: Task<Void, Never>?
     private var generation = 0
 
@@ -23,7 +19,7 @@ final class DiskSession {
 
     func markStale() {
         if scan != nil || busy { stale = true }
-        parents = parents.map { Parent(url: $0.url, scan: nil) }
+        snapshots.removeAll()
     }
     var largest = false
     var busy: Bool { job != nil }
@@ -35,20 +31,20 @@ final class DiskSession {
         if newRoot {
             parents = []
         } else if let root, root != url {
-            // Keep compact ancestor listings so Back doesn't rescan an entire volume.
-            parents.append(Parent(url: root, scan: (scan?.children.count ?? 0) <= 4096 ? scan : nil))
+            parents.append(root)
         }
+        if root == url && (busy || scan != nil || cancelled || problem != nil) { return }
         begin(url)
     }
 
     func back() {
         guard let parent = parents.popLast() else { return }
-        begin(parent.url, cached: parent.scan)
+        begin(parent)
     }
 
     func refresh() {
         guard let root else { return }
-        parents = parents.map { Parent(url: $0.url, scan: nil) }
+        snapshots.removeAll()
         begin(root)
     }
 
@@ -59,7 +55,7 @@ final class DiskSession {
         cancelled = true
     }
 
-    private func begin(_ url: URL, cached: Scan? = nil) {
+    private func begin(_ url: URL) {
         stop()
         root = url
         progress = 0
@@ -67,8 +63,8 @@ final class DiskSession {
         cancelled = false
         stale = false
         problem = nil
-        scan = cached
-        guard cached == nil else { return }
+        scan = snapshots[url]
+        guard scan == nil else { return }
         let token = generation
         let update: ProgressSink = { [weak self] value in
             Task { @MainActor in
@@ -87,7 +83,9 @@ final class DiskSession {
             guard let self, self.generation == token, !Task.isCancelled else { return }
             self.job = nil
             switch result {
-            case .success(let scan): self.scan = scan
+            case .success(let scan):
+                self.scan = scan
+                if !self.stale { self.snapshots[url] = scan }
             case .failure(let error): self.problem = error.localizedDescription
             }
         }

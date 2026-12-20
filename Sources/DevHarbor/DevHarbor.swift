@@ -12,7 +12,7 @@ struct DevHarbor: App {
                 .onAppear {
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
-                    model.reload()
+                    model.loadIfNeeded()
                 }
         }
         .defaultSize(width: 1120, height: 740)
@@ -139,7 +139,7 @@ struct MainView: View {
                         .foregroundStyle(active ? Color.white : .accentColor)
                     Text(page.rawValue)
                     Spacer()
-                    if page == .disk && !active && model.disk.busy {
+                    if model.scanningInBackground(page) {
                         ProgressView().controlSize(.small).help("Анализ продолжается")
                     }
                 }
@@ -160,6 +160,10 @@ struct MainView: View {
                 Text(model.page.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if model.stale && !model.busy {
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
+                    .help("После изменений результаты могли устареть. Нажмите «Обновить».")
+            }
             if model.busy && !model.changing {
                 ProgressView().controlSize(.small)
                 Button("Отменить") { model.stop() }

@@ -6,7 +6,7 @@
   Анализ диска, очистка среды разработки и удаление приложений на macOS
 </p>
 <p align="center">
-  <a href="https://github.com/ArtemChikolaev/DevHarbor/releases/latest"><b>Скачать DevHarbor 1.1.0 для macOS</b></a> ·
+  <a href="https://github.com/ArtemChikolaev/DevHarbor/releases/latest"><b>Скачать DevHarbor 1.2.0 для macOS</b></a> ·
   <a href="#установка">Установка</a> ·
   <a href="#работа-с-приложением">Руководство</a> ·
   <a href="docs/design.md">Архитектура и планы</a>
@@ -18,15 +18,18 @@
 DevHarbor помогает выяснить, куда ушло свободное место после нескольких сборок, установки SDK или экспериментов с Docker. Начните с карты папки или сразу откройте нужный инструмент. Перед каждым удалением приложение показывает состав операции.
 
 > [!IMPORTANT]
-> Файлы и приложения перемещаются в Корзину. **Эмуляторы, пакеты Android SDK и образы Docker удаляются безвозвратно** штатными командами. DevHarbor не очищает Корзину автоматически.
+> Файлы и приложения перемещаются в Корзину. **Среды Xcode, эмуляторы, пакеты Android SDK и образы Docker удаляются безвозвратно** штатными командами. DevHarbor не очищает Корзину автоматически.
 
-## В разработке · 1.2.0
+## Что нового в 1.2.0
 
-В этой ветке можно удалить отдельную среду Xcode, выбрать архивы и DeviceSupport, отфильтровать ресурсы Android и проверить занятое место в Docker. Ниже остаются ссылки на опубликованную версию 1.1.0. Для проверки 1.2.0 используйте [сборку из исходников](#сборка-из-исходников).
+[Скачать DMG](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.2.0/DevHarbor-1.2.0-universal.dmg) · [Скачать ZIP](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.2.0/DevHarbor-1.2.0-universal.zip) · [SHA-256](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.2.0/SHA256SUMS)
 
-## Что нового в 1.1.0
+- **Xcode** показывает версии и размеры сред отдельно от данных устройств. Раскройте версию для просмотра симуляторов или нажмите «Удалить…» для удаления одного образа. Исправлено зависание при прокрутке раскрытых списков.
+- **Архивы и DeviceSupport** позволяют выбрать отдельные сборки и символы. Проверьте dSYM перед переносом в Корзину.
+- **Android** показывает связи устройств и образов SDK, размеры снимков и данных.
+- **Docker** показывает общие и уникальные слои, кэш сборки и связи образов с контейнерами.
 
-[Скачать DMG](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.1.0/DevHarbor-1.1.0-universal.dmg) · [Скачать ZIP](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.1.0/DevHarbor-1.1.0-universal.zip) · [SHA-256](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.1.0/SHA256SUMS)
+## Возможности версии 1.1.0
 
 - Под названием DevHarbor видна версия запущенного приложения. В **Настройках** (⌘,) можно скопировать версию со сборкой, выбрать оформление, включить время проверки и автоматический показ отчёта.
 - **Проекты** проверяет выбранную папку отдельно. **Xcode** и **Flutter и Dart** показывают соответствующую часть общих результатов с собственными фильтрами. На **Обзоре** доступны три крупнейшие группы и оценки по уровню риска.
@@ -40,24 +43,24 @@ DevHarbor помогает выяснить, куда ушло свободно�
 
 Групповой выбор пропускает контейнеры, данные Application Support и файлы обновлений. Папки с диском Docker защищены. Перед удалением виртуального устройства Android проверяются конфигурация, открытые файлы, снимки и изменения дисков. После выполнения команд DevHarbor сверяет результат со списком ресурсов.
 
-[Описание релиза](https://github.com/ArtemChikolaev/DevHarbor/releases/tag/v1.1.0) · [Проверки и ограничения](docs/verification.md)
+[Описание релиза](https://github.com/ArtemChikolaev/DevHarbor/releases/tag/v1.2.0) · [Проверки и ограничения](docs/verification.md)
 
 ## Установка
 
 1. Откройте [последний релиз](https://github.com/ArtemChikolaev/DevHarbor/releases/latest). Для обоих типов процессора подходит один универсальный файл.
-2. Скачайте **[DMG](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.1.0/DevHarbor-1.1.0-universal.dmg)**, откройте образ и перетащите **DevHarbor** в **Applications**. Если выбрали **[ZIP](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.1.0/DevHarbor-1.1.0-universal.zip)**, распакуйте его и переместите `DevHarbor.app` в «Программы».
+2. Скачайте **[DMG](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.2.0/DevHarbor-1.2.0-universal.dmg)**, откройте образ и перетащите **DevHarbor** в **Applications**. Если выбрали **[ZIP](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.2.0/DevHarbor-1.2.0-universal.zip)**, распакуйте его и переместите `DevHarbor.app` в «Программы».
 3. Откройте DevHarbor из «Программ». Для обычного анализа, очистки кэшей и удаления приложений Xcode не нужен.
 
-**Первый запуск версии 1.1.0.** Сборка подписана локально (ad hoc), без Developer ID и нотариального заверения Apple. macOS может заблокировать первый запуск. Если вы проверили источник и доверяете ему, после попытки открытия перейдите в **Системные настройки → Конфиденциальность и безопасность** и подтвердите открытие DevHarbor. Подробнее в [инструкции Apple](https://support.apple.com/ru-ru/102445).
+**Первый запуск версии 1.2.0.** Сборка подписана локально (ad hoc), без Developer ID и нотариального заверения Apple. macOS может заблокировать первый запуск. Если вы проверили источник и доверяете ему, после попытки открытия перейдите в **Системные настройки → Конфиденциальность и безопасность** и подтвердите открытие DevHarbor. Подробнее в [инструкции Apple](https://support.apple.com/ru-ru/102445).
 
 <details>
 <summary>Проверка контрольной суммы</summary>
 
-Сохраните файл установки и [`SHA256SUMS`](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.1.0/SHA256SUMS) из того же релиза в «Загрузки». Для проверки DMG выполните команды по порядку в одной вкладке терминала.
+Сохраните файл установки и [`SHA256SUMS`](https://github.com/ArtemChikolaev/DevHarbor/releases/download/v1.2.0/SHA256SUMS) из того же релиза в «Загрузки». Для проверки DMG выполните команды по порядку в одной вкладке терминала.
 
 ```bash
 cd ~/Downloads
-grep -F '  DevHarbor-1.1.0-universal.dmg' SHA256SUMS | shasum -a 256 -c -
+grep -F '  DevHarbor-1.2.0-universal.dmg' SHA256SUMS | shasum -a 256 -c -
 ```
 
 Для ZIP замените `.dmg` на `.zip`. Ожидаемый результат — имя файла и `OK`. Если сумма отличается, удалите загрузку и получите новую копию со страницы релиза.

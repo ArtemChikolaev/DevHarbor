@@ -112,12 +112,14 @@ final class Sandbox {
     try box.file(".npm/_cacache/data")
     try box.file(".npm/credentials")
     try box.file("Library/Developer/Xcode/Archives/test")
+    try box.file("Library/Developer/Xcode/iOS DeviceSupport/17.0 (21A)/Symbols")
     try box.file("Documents/secret")
     try box.directory(box.home.appending(path: "Library/Caches"))
     try FileManager.default.createSymbolicLink(at: box.home.appending(path: "Library/Caches/pip"),
                                               withDestinationURL: box.home.appending(path: "Documents"))
     let result = try box.inventory.caches()
     #expect(result.items.count == 2)
+    #expect(result.items.contains { $0.xcodeKind == .support })
     #expect(result.items.filter { $0.risk == .cache }.first?.url?.lastPathComponent == "_cacache")
     #expect(result.notes.count == 1)
 }

@@ -3,6 +3,20 @@ import Foundation
 package struct LocalCommands: CommandRunning {
     package init() {}
 
+    static func androidTool(_ name: String, sdk: URL) throws -> URL {
+        let root = sdk.appending(path: "cmdline-tools")
+        let versions = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        let numbered = versions.filter { $0.range(of: #"^[0-9]+(\.[0-9]+)*$"#, options: .regularExpression) != nil }
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        for version in ["latest"] + numbered {
+            let bin = root.appending(path: version + "/bin/" + name)
+            guard FileManager.default.isExecutableFile(atPath: bin.path),
+                  bin.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { continue }
+            return bin
+        }
+        throw HarborError("Установите Android SDK Command-line Tools в Android Studio. Путь • " + root.path)
+    }
+
     package func run(_ tool: Tool, _ arguments: [String]) throws -> Data {
         try Task.checkCancellation()
         let fm = FileManager.default
@@ -17,7 +31,8 @@ package struct LocalCommands: CommandRunning {
             prefix = ["simctl"]
         case .android, .sdk:
             let sdk = "\(home)/Library/Android/sdk"
-            program = "\(sdk)/cmdline-tools/latest/bin/" + (tool == .sdk ? "sdkmanager" : "avdmanager")
+            program = try Self.androidTool(tool == .sdk ? "sdkmanager" : "avdmanager", sdk: URL(filePath: sdk)).path
+            if tool == .sdk { prefix = ["--sdk_root=" + sdk] }
             env["ANDROID_HOME"] = sdk
             let runtime = "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
             if fm.fileExists(atPath: runtime) { env["JAVA_HOME"] = runtime }

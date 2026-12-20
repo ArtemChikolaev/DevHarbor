@@ -51,7 +51,7 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .projects: "Сборки и зависимости старше 30 дней в выбранной папке"
         case .flutter: "Артефакты Flutter и FVM, индексы Dart, пакеты Pub"
-        case .xcode: "Сборки, архивы, символы устройств и кэши Xcode"
+        case .xcode: "Среды выполнения, архивы, символы устройств и кэши Xcode"
         case .leftovers: "Совпадения по ID удалённых приложений • только просмотр"
         case .startup: "Файлы LaunchAgents и LaunchDaemons • наличие файла не означает запуск"
         case .exclusions: "Защищённые объекты видны в результатах, но недоступны для очистки"
@@ -87,9 +87,30 @@ extension Collection where Element == Candidate {
 @MainActor @Observable
 final class Model {
     var page: Page = .overview
+    var runtimeReport: RuntimeReport?
+    var xcodePane: XcodePane = .runtimes {
+        didSet {
+            guard page == .xcode else { return }
+            selected = []
+            query = ""
+            age = .all
+            loadIfNeeded()
+        }
+    }
+    var selectedRuntime: String? { didSet { filtersChanged() } }
+    var androidPane: AndroidPane = .all { didSet { filtersChanged() } }
+
+    func showDevices(_ identifier: String) {
+        navigate(.simulators)
+        selectedRuntime = identifier
+        query = ""
+        age = .all
+        missingOnly = false
+        if stale { reload() }
+    }
     private let sessions = Dictionary(uniqueKeysWithValues: Page.allCases.map { ($0, SearchSession()) })
     private func session(for page: Page) -> SearchSession {
-        sessions[page == .overview || page == .xcode ? .caches : (page == .flutter ? .tools : page)]!
+        sessions[page == .overview || (page == .xcode && xcodePane != .runtimes) ? .caches : (page == .flutter ? .tools : page)]!
     }
     private var session: SearchSession { session(for: page) }
     var findings: Findings {
@@ -160,7 +181,9 @@ final class Model {
         }
         if page.readOnly { return items.map { var item = $0; item.blockedReason = "Только просмотр"; return item } }
         if page == .flutter { items = items.filter { $0.cacheGroup == "Flutter и Dart" || $0.title == "Dart Analysis Server" } }
-        if page == .xcode { items = items.filter { $0.id.contains("/Developer/Xcode/") || $0.id.hasSuffix("/com.apple.dt.Xcode") || $0.id.hasSuffix("/Logs/CoreSimulator") } }
+        if page == .xcode { items = items.filter(xcodePane.includes) }
+        if page == .android { items = items.filter(androidPane.includes) }
+        if page == .simulators, let selectedRuntime { items = items.filter { $0.runtimeID == selectedRuntime } }
         guard page != .applications else { return items }
         if query.isEmpty && !missingOnly && !hideRecent && age == .all { return items }
         let now = Date()
@@ -291,7 +314,7 @@ final class Model {
     }
 
     func loadIfNeeded() {
-        let needsRefresh = (page == .history || page == .leftovers) && session.stale
+        let needsRefresh = (page == .history || page == .leftovers || (page == .xcode && xcodePane == .runtimes)) && session.stale
         if page != .disk && (!session.started || needsRefresh) { reload() }
     }
 
@@ -317,6 +340,9 @@ final class Model {
             }) { target.publish($0) }
         case .tools, .flutter:
             target.start({ [inventory] in try inventory.tools() }) { target.publish($0) }
+        case .xcode where xcodePane == .runtimes:
+            runtimeReport = nil
+            target.start({ [resources] in try resources.runtimeReport() }) { self.runtimeReport = $0 }
         case .overview, .caches, .xcode:
             cacheSummary = nil
             target.start({ [inventory] in try inventory.caches() }) { result in
@@ -348,7 +374,7 @@ final class Model {
         case .android:
             target.start({ [resources] in try resources.android() }) { target.publish($0) }
         case .simulators:
-            target.start({ [resources] in try resources.simulators() }) { target.publish($0) }
+            target.start({ [resources] in try resources.simulators(includingActive: true) }) { target.publish($0) }
         case .history:
             target.start({ [journal] in
                 let records = try journal.loadForRestore()
@@ -470,7 +496,7 @@ final class Model {
             return await self.updateProgress(index)
         }
         let savedRules = rules
-        session.start(scan: false, { [inventory, journal] in
+        session.start(scan: false, { [inventory, journal, resources] in
             var report = CleanupReport(items, title: title)
             let free = Volume.startup().free
             do {
@@ -484,7 +510,7 @@ final class Model {
                 report.finish(outcome)
                 return (outcome, report)
             }
-            var result = await Cleanup(inventory: inventory).perform(items, app: app, batchID: report.id,
+            var result = await Cleanup(resources: resources, inventory: inventory).perform(items, app: app, batchID: report.id,
                 exclusions: ExclusionPolicy(savedRules), batchTitle: title, shouldProceed: proceed,
                 record: journal.record, systemMove: WorkspaceTrash.move) {
                 !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty

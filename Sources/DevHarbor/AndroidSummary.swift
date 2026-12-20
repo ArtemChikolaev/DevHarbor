@@ -9,6 +9,7 @@ struct AndroidSummary: View {
         let devices = items.filter { if case .android = $0.operation { true } else { false } }
         HStack(spacing: 16) {
             Label("Устройства \(devices.total.size)", systemImage: "smartphone")
+            Label("Из них снимки " + devices.reduce(Int64(0)) { $0 + ($1.snapshotBytes ?? 0) }.size, systemImage: "camera")
             Label("Пакеты SDK \((items.total - devices.total).size)", systemImage: "shippingbox")
             Spacer()
             Button("Снимки и сброс…") { showHelp = true }
@@ -25,5 +26,24 @@ struct AndroidSummary: View {
                     }.frame(width: 350).padding(18)
                 }
         }.font(.callout)
+    }
+}
+
+enum AndroidPane: String, CaseIterable {
+    case all = "Все"
+    case devices = "AVD"
+    case images = "Образы"
+    case unused = "Без привязки к AVD"
+    case sdk = "Другие пакеты SDK"
+
+    func includes(_ item: Candidate) -> Bool {
+        let image = item.id.hasPrefix("sdk:system-images;")
+        switch self {
+        case .all: return true
+        case .devices: return item.id.hasPrefix("avd:")
+        case .images: return image
+        case .unused: return image && item.sdkUsers.isEmpty && item.blockedReason == nil
+        case .sdk: return item.id.hasPrefix("sdk:") && !image
+        }
     }
 }

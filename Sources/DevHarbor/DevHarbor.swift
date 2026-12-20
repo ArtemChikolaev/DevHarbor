@@ -59,7 +59,9 @@ struct MainView: View {
                     }
                 }
                 Group {
-                    if model.cancelled {
+                    if model.page == .xcode {
+                        XcodeView(model: model)
+                    } else if model.cancelled {
                         Placeholder(icon: "stop.circle", title: "Поиск отменён", detail: "Нажмите «Обновить», чтобы начать заново.")
                     } else if model.page == .history && model.problem != nil {
                         Placeholder(icon: "exclamationmark.triangle", title: "История недоступна", detail: model.problem ?? "")

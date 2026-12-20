@@ -58,8 +58,6 @@ package struct Inventory: Sendable {
 
     private static let rules = packageRules + [
         Rule("Library/Developer/Xcode/DerivedData", "Xcode · Derived Data", "Индексы пересоздадутся при следующей сборке", "hammer.fill"),
-        Rule("Library/Developer/Xcode/iOS DeviceSupport", "Xcode · Device Support", "Символы нужны для отладки старых устройств", "iphone", .data),
-        Rule("Library/Developer/Xcode/Archives", "Xcode · Архивы", "Можно потерять сборку и её dSYM", "archivebox.fill", .data),
         Rule("Library/Caches/com.apple.dt.Xcode", "Xcode", "IDE пересоздаст кэш при запуске", "hammer.fill"),
         Rule("Library/Logs/CoreSimulator", "Simulator · Логи", "Исчезнут журналы для диагностики", "iphone"),
         Rule(".npm/_logs", "Node.js · Логи", "Исчезнет история ошибок npm", "doc.text.fill"),
@@ -77,7 +75,7 @@ package struct Inventory: Sendable {
     ]
 
     static func knownCache(_ url: URL, home: URL) -> Bool {
-        CachePolicy.isDerived(url, home: home) || DeveloperTools.known(url, home: home) || rules.contains { rule in
+        XcodeFiles.kind(url, home: home) != nil || CachePolicy.isDerived(url, home: home) || DeveloperTools.known(url, home: home) || rules.contains { rule in
             let root = home.appending(path: rule.path).path
             return root == url.path || (splitPaths.contains(rule.path) && root == url.deletingLastPathComponent().path)
         }
@@ -115,7 +113,8 @@ package struct Inventory: Sendable {
                                                   bytes: scan.bytes, risk: risk, operation: .trash(url, key),
                                                   activity: .modified(scan.newestModification),
                                                   cacheGroup: rule.group, includeWithApp: include,
-                                                  blockedReason: scan.cleanupBlock ?? cacheProtection(url)))
+                                                  blockedReason: scan.cleanupBlock ?? cacheProtection(url),
+                                                  xcodeKind: XcodeFiles.kind(url, home: home)))
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -141,6 +140,7 @@ package struct Inventory: Sendable {
     package func caches() throws -> Findings {
         var rules: [Rule] = []
         var notes: [String] = []
+        rules += try XcodeFiles.rules(home: home, notes: &notes)
         for rule in Self.rules {
             let folder = home.appending(path: rule.path)
             guard Self.splitPaths.contains(rule.path) else { rules.append(rule); continue }

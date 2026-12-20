@@ -1,7 +1,7 @@
 import Foundation
 
 package struct Resources: Sendable {
-    private let cli: any CommandRunning
+    let cli: any CommandRunning
     private let home: URL
 
     package init(cli: any CommandRunning = LocalCommands(), home: URL = .homeDirectory) {
@@ -9,7 +9,7 @@ package struct Resources: Sendable {
         self.home = home
     }
 
-    private struct Devices: Decodable {
+    struct Devices: Decodable {
         struct Device: Decodable {
             let name: String
             let state: String
@@ -22,24 +22,25 @@ package struct Resources: Sendable {
         let devices: [String: [Device]]
     }
 
-    private func apple(matching id: UUID? = nil) throws -> [Candidate] {
+    private func apple(matching id: UUID? = nil, includingActive: Bool = false) throws -> [Candidate] {
         let data = try cli.run(.simulator, ["list", "devices", "-j"])
         let groups = try JSONDecoder().decode(Devices.self, from: data).devices
         return groups.flatMap { runtime, devices -> [Candidate] in
             let parts = (runtime.split(separator: ".").last.map(String.init) ?? runtime).split(separator: "-")
             let system = [String(parts.first ?? ""), parts.dropFirst().joined(separator: ".")].joined(separator: " ")
-            return devices.filter { $0.state == "Shutdown" && (id == nil || id == $0.udid) }.map { device in
+            return devices.filter { (includingActive || $0.state == "Shutdown") && (id == nil || id == $0.udid) }.map { device in
                 let missing = device.isAvailable == false &&
                     device.availabilityError?.localizedCaseInsensitiveContains("runtime profile not found") == true
                 let state = missing ? " • нет рантайма" : (device.isAvailable == false ? " • недоступен" : "")
                 let folder = home.appending(path: "Library/Developer/CoreSimulator/Devices/\(device.udid.uuidString)/data")
                 let activity = device.lastBootedAt.flatMap(Self.timestamp).map { Activity($0, source: .launch) }
                     ?? Self.modified(folder).map { Activity($0, source: .bootUnknown) }
-                return Candidate(title: device.name, subtitle: system + state,
+                return Candidate(title: device.name, subtitle: system + state + (includingActive ? " • " + device.udid.uuidString.prefix(8) : ""),
                                  icon: "iphone", bytes: device.dataPathSize,
                                  risk: .permanent, operation: .simulator(device.udid), managedPaths: [folder.deletingLastPathComponent()],
                                  activity: activity, missingRuntime: missing,
-                                 blockedReason: device.isAvailable == false && !missing ? "Нет доступа" : nil)
+                                 blockedReason: device.state != "Shutdown" ? (device.state == "Booted" ? "Запущен" : device.state) :
+                                    (device.isAvailable == false && !missing ? "Нет доступа" : nil), runtimeID: runtime)
             }
         }
     }
@@ -48,7 +49,7 @@ package struct Resources: Sendable {
         try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
-    private static func timestamp(_ text: String) -> Date? {
+    static func timestamp(_ text: String) -> Date? {
         let iso = ISO8601DateFormatter()
         if let date = iso.date(from: text) { return date }
         iso.formatOptions.insert(.withFractionalSeconds)
@@ -115,14 +116,14 @@ package struct Resources: Sendable {
                                           cacheGroup: "Виртуальные устройства", deviceFiles: [deviceKey, configKey],
                                           deviceContents: scan.deviceContents, blockedReason: reason,
                                           snapshotBytes: scan.children.first { $0.url.lastPathComponent == "snapshots" }?.bytes,
-                                          dataBytes: data))
+                                          dataBytes: data, imagePaths: paths ?? []))
         }
         return result
     }
 
-    package func simulators() throws -> Findings {
+    package func simulators(includingActive: Bool = false) throws -> Findings {
         var result = Findings()
-        do { result.items = try apple() }
+        do { result.items = try apple(includingActive: includingActive) }
         catch {
             try Task.checkCancellation()
             result.notes.append("Xcode • \(error.localizedDescription)")
@@ -161,10 +162,23 @@ package struct Resources: Sendable {
         let CreatedAt: String?
     }
 
-    package func docker() throws -> Findings {
+    package func docker() throws -> Findings { try docker(summary: true) }
+
+    private func listedImages() throws -> [Image] {
         let data = try cli.run(.docker, ["image", "ls", "--no-trunc", "--format", "{{json .}}"])
-        let images = try data.split(separator: 10).map { try JSONDecoder().decode(Image.self, from: Data($0)) }
+        return try data.split(separator: 10).map { try JSONDecoder().decode(Image.self, from: Data($0)) }
+    }
+
+    private func docker(summary: Bool) throws -> Findings {
+        let images = try listedImages()
         var result = Findings()
+        let usage = images.isEmpty ? nil : try? dockerSpace()
+        try Task.checkCancellation()
+        if summary { result.buildCacheSize = try? buildCache() }
+        try Task.checkCancellation()
+        if usage == nil && !images.isEmpty {
+            result.notes.append("Docker не вернул сведения о контейнерах. Удаление недоступно. Проверьте docker system df -v.")
+        }
         let timestamp = DateFormatter()
         timestamp.locale = Locale(identifier: "en_US_POSIX")
         timestamp.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
@@ -172,11 +186,17 @@ package struct Resources: Sendable {
             guard id.range(of: #"^sha256:[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
                   let first = matching.first else { continue }
             let names = matching.map { $0.Repository == "<none>" ? "Без тега" : "\($0.Repository):\($0.Tag)" }
+            let tags = Set(names).count
+            let detail = usage?.info(for: id, tags: tags)
+            let reason: String?
+            if tags > 1 { reason = "Несколько тегов" }
+            else if let detail { reason = detail.containers > 0 ? "Есть контейнеры" : nil }
+            else { reason = "Нет сведений" }
             let created = first.CreatedAt.flatMap { timestamp.date(from: String($0.prefix(25))) }
             result.items.append(Candidate(title: names.sorted().joined(separator: ", "),
                                           subtitle: "\(first.Size) • \(id.prefix(19))", icon: "shippingbox.fill",
                                           bytes: nil, risk: .permanent, operation: .image(id),
-                                          activity: created.map { Activity($0, source: .created) }))
+                                          activity: created.map { Activity($0, source: .created) }, blockedReason: reason, dockerInfo: detail))
         }
         result.items.sort { $0.title < $1.title }
         return result
@@ -192,7 +212,7 @@ package struct Resources: Sendable {
         case .simulator(let uuid):
             guard try apple(matching: uuid).contains(where: {
                 $0.operation == item.operation && $0.activity == item.activity && $0.blockedReason == nil &&
-                    $0.missingRuntime == item.missingRuntime && $0.title == item.title && $0.bytes == item.bytes
+                    $0.runtimeID == item.runtimeID && $0.missingRuntime == item.missingRuntime && $0.title == item.title && $0.bytes == item.bytes
             }) else {
                 throw HarborError("Симулятор запущен или больше не доступен.")
             }
@@ -219,11 +239,13 @@ package struct Resources: Sendable {
         case .sdk(let id):
             try sdk.uninstall(item, id: id)
         case .image(let id):
-            guard try docker().items.contains(where: { $0.operation == item.operation && $0.title == item.title }) else {
+            guard item.blockedReason == nil, try docker(summary: false).items.contains(where: {
+                $0.operation == item.operation && $0.title == item.title && $0.blockedReason == nil
+            }) else {
                 throw HarborError("Список образов изменился.")
             }
             _ = try cli.run(.docker, ["image", "rm", "--no-prune", id])
-            guard try !docker().items.contains(where: { $0.id == id }) else {
+            guard try !listedImages().contains(where: { $0.ID == id }) else {
                 throw HarborError("Docker не подтвердил удаление образа. Обновите список.")
             }
         case .trash:

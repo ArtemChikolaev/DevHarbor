@@ -83,10 +83,11 @@ struct FindingsView: View {
                     Button("Выбрать папку…") { model.chooseProjects() }
                 }
             }
-            if model.page == .xcode {
+            if model.page == .simulators, let runtime = model.selectedRuntime {
                 HStack {
-                    Button("Симуляторы") { model.navigate(.simulators) }
+                    Text("Среда • " + (runtime.components(separatedBy: ".").last ?? runtime))
                     Spacer()
+                    Button("Все среды") { model.selectedRuntime = nil }
                 }
             }
             if model.page == .junk {
@@ -146,8 +147,24 @@ struct FindingsView: View {
                         Button("К образам Docker") { model.navigate(.docker) }.buttonStyle(.link)
                     }.font(.callout)
                 }
+                if model.page == .android && !model.findings.items.isEmpty {
+                    Picker("Компоненты Android", selection: $model.androidPane) {
+                        ForEach(AndroidPane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden()
+                }
+                if model.page == .docker {
+                    HStack {
+                        Label("Кэш сборок • " + (model.findings.buildCacheSize ?? "нет данных"), systemImage: "hammer")
+                        Spacer()
+                        Text("Общие слои могут остаться на диске").foregroundStyle(.secondary)
+                    }.font(.callout)
+                    if items.contains(where: { $0.dockerInfo?.tags ?? 0 > 1 }) {
+                        Text("Образы с несколькими тегами защищены. Сначала проверьте теги в Docker.")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
+                }
                 if items.isEmpty {
-                    Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: model.findings.items.isEmpty ? "Обновите список для новой проверки." : "Измените фильтры или запрос.")
+                    Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: emptyDetail)
                 } else {
                     if model.page == .android {
                         AndroidSummary(items: items)
@@ -172,14 +189,14 @@ struct FindingsView: View {
                             if model.page == .junk || model.page.isTool {
                                 safeToggle(items)
                             }
-                            if model.page.isCache {
+                            if model.page.isCache && (model.page != .xcode || model.xcodePane == .caches) {
                                 Button("Кэши от 30 дней") {
                                     model.selectVisible { $0.risk == .cache && ($0.activity?.days(at: Date()) ?? 0) >= 30 }
                                 }.help("Только видимые кэши без открытых файлов и изменений за последние 30 дней")
                                 Button("Все кэши") { model.selectVisible { $0.risk == .cache } }
                                     .help("Все доступные кэши из этого списка, включая недавние")
                             }
-                            if model.page == .simulators || model.page == .android {
+                            if model.page == .simulators || (model.page == .android && items.contains(where: { $0.id.hasPrefix("avd:") })) {
                                 Button(model.page == .android ? "AVD от 91 дня" : "Выбрать устаревшие") { model.selectVisible { $0.isStaleDevice() } }
                                     .disabled(!items.contains { $0.isStaleDevice() })
                                     .help("Только при известной дате запуска. Без рантайма от 30 дней, остальные свыше 90 дней.")
@@ -193,34 +210,23 @@ struct FindingsView: View {
                     }
                     let rows = FindingRow.rows(for: items, page: model.page, expanded: expanded,
                                                cacheGroups: cacheGroups, foldedTools: foldedTools)
-                    List(rows) { entry in
-                        VStack(spacing: 0) {
-                            switch entry {
-                            case .junk(let kind, let members):
-                                category(kind, members)
-                                    .contextMenu { Button("Исключить категорию") { model.changeRule(.category(kind.rawValue)) } }
-                            case .tool(let group):
-                                toolHeader(group)
-                                    .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
-                            case .cache(let group):
-                                CacheHeader(model: model, group: group, expanded: $cacheGroups)
-                                    .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
-                            case .item(let item, let nested):
-                                row(item).padding(.leading, nested ? 20 : 0)
-                                    .contextMenu {
-                                        Button("Всегда исключать") { model.changeRule(.item(item)) }
-                                        if item.junk == .projects, let root = item.url?.deletingLastPathComponent() {
-                                            Button("Исключить проект «\(root.lastPathComponent)»") {
-                                                model.changeRule(.file(root))
-                                            }
-                                        }
+                    Group {
+                        if permanent || model.page == .xcode {
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(rows) { entry in
+                                        finding(entry)
+                                        Divider()
                                     }
+                                }.padding(.horizontal, 14)
                             }
+                        } else {
+                            List(rows) { entry in
+                                VStack(spacing: 0) { finding(entry) }
+                                    .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+                            }.listStyle(.plain).scrollContentBackground(.hidden)
                         }
-                        .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
                     }
-                    .listStyle(.plain).scrollContentBackground(.hidden)
-                    // Reset scroll geometry when filtering replaces the result set.
                     .id(model.query)
                     .panel().id(model.current?.id ?? model.page.id)
                     HStack {
@@ -241,7 +247,49 @@ struct FindingsView: View {
                 }
             }
         }
-        .sheet(item: $preview) { ComponentPreview(item: $0) }
+        .sheet(item: $preview) { item in
+            if item.url != nil { ComponentPreview(item: item) }
+            else { ResourceDetails(model: model, item: item) }
+        }
+    }
+
+    private var emptyDetail: String {
+        if !model.query.isEmpty || model.age != .all { return "Измените фильтры или запрос." }
+        if model.page == .xcode {
+            switch model.xcodePane {
+            case .archives: return "В Xcode → Archives не найдены архивы приложений с доступным Info.plist."
+            case .support: return "Не найдены папки DeviceSupport с распознанной версией ОС."
+            default: return "Нет доступных сборок и кэшей Xcode."
+            }
+        }
+        if model.page == .android && model.androidPane == .unused {
+            return "Нет доступных образов без привязки. Проверьте раздел «Образы» и замечания."
+        }
+        return "Обновите список или измените фильтры."
+    }
+
+    @ViewBuilder private func finding(_ entry: FindingRow) -> some View {
+        switch entry {
+        case .junk(let kind, let members):
+            category(kind, members)
+                .contextMenu { Button("Исключить категорию") { model.changeRule(.category(kind.rawValue)) } }
+        case .tool(let group):
+            toolHeader(group)
+                .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
+        case .cache(let group):
+            CacheHeader(model: model, group: group, expanded: $cacheGroups)
+                .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
+        case .item(let item, let nested):
+            row(item).padding(.leading, nested ? 20 : 0)
+                .contextMenu {
+                    Button("Всегда исключать") { model.changeRule(.item(item)) }
+                    if item.junk == .projects, let root = item.url?.deletingLastPathComponent() {
+                        Button("Исключить проект «\(root.lastPathComponent)»") {
+                            model.changeRule(.file(root))
+                        }
+                    }
+                }
+        }
     }
 
     private func safeToggle(_ items: [Candidate], group: JunkKind? = nil, tool: String? = nil) -> some View {
@@ -353,7 +401,7 @@ struct FindingsView: View {
         }
         let disabled = item.blockedReason != nil ||
             (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
-        let canInspect = item.url != nil
+        let canInspect = item.url != nil || permanent
         let cachePage = model.page.isCache || model.page.isTool
         let riskLabel = cachePage ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue
         let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : riskLabel)
@@ -376,6 +424,19 @@ struct FindingsView: View {
                                 Text("Данные \(data.size) • Снимки \((item.snapshotBytes ?? 0).size)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
+                            if let version = item.sdkVersion {
+                                Text("Версия " + version).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else if model.page == .docker {
+                            Text(item.subtitle).font(.callout).foregroundStyle(.secondary)
+                            if let info = item.dockerInfo {
+                                Text("Уникально \(info.unique) • Общие слои \(info.shared) • Контейнеров \(info.containers)")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        } else if item.xcodeKind != nil {
+                            Text(item.subtitle).font(.callout).foregroundStyle(.secondary)
+                            Text(item.url?.shortPath ?? item.id).font(.caption).lineLimit(1).truncationMode(.middle)
+                                .foregroundStyle(.secondary)
                         } else if model.page.isTool {
                             Text(item.subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Text(item.url?.shortPath ?? item.id).font(.caption).lineLimit(1)
@@ -403,7 +464,7 @@ struct FindingsView: View {
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(disabled && !canInspect)
-                .accessibilityLabel(canInspect ? "Содержимое • " + item.title : item.title)
+                .accessibilityLabel((item.url == nil ? "Сведения • " : "Содержимое • ") + item.title)
                 .accessibilityValue(badge)
                 .help([canInspect ? "Посмотреть содержимое" : item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
             if let url = item.url { Reveal(url: url) }
@@ -438,6 +499,10 @@ struct Review: View {
                  ? "Штатная команда удалит выбранные ресурсы вместе с их данными. Отменить это действие нельзя."
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
+            if picked.contains(where: { $0.xcodeKind == .archive }) {
+                Text("Убедитесь, что сохранили архивы и dSYM для диагностики сбоев выпущенных версий.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if model.page == .android {
                 Text("При удалении AVD исчезнут его данные и снимки. Удалённые пакеты SDK могут понадобиться для сборки проектов.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -466,6 +531,9 @@ struct Review: View {
                         }
                     }
                     if item.junk == nil { Text(item.subtitle).font(.callout) }
+                    if let info = item.dockerInfo {
+                        Text("Уникальные данные • " + info.unique + "   Общие слои • " + info.shared).font(.callout)
+                    }
                     Text(item.activity.activityDetail).font(.caption).foregroundStyle(.secondary)
                     Text(item.url?.shortPath ?? item.id).foregroundStyle(.secondary).textSelection(.enabled)
                     if item.risk == .possible { Text("Совпадение только по имени").foregroundStyle(.orange) }

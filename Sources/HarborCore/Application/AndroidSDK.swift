@@ -119,7 +119,7 @@ struct AndroidSDK {
                          icon: package.image ? "opticaldisc" : "shippingbox", bytes: scan.bytes, risk: .permanent,
                          operation: .sdk(package.id), managedPaths: [url], activity: .modified(scan.newestModification),
                          cacheGroup: package.group, deviceFiles: [key, manifest], blockedReason: reason,
-                         sdkVersion: package.version)
+                         sdkVersion: package.version, sdkUsers: users)
     }
 
     func uninstall(_ item: Candidate, id: String) throws {

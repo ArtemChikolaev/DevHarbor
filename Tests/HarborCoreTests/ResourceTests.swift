@@ -9,17 +9,20 @@ private struct FakeCLI: CommandRunning {
     }
 }
 
-@Test func dockerGroupsTagsAndUsesCompleteIdentifierWithoutForce() async throws {
+@Test func dockerUsesCompleteIdentifierWithoutForce() async throws {
     let box = try Sandbox()
     let marker = box.home.appending(path: "removed")
     let id = "sha256:" + String(repeating: "b", count: 64)
     let mock = FakeCLI { tool, args in
         #expect(tool == .docker)
+        if args.starts(with: ["system", "df"]) {
+            return args.contains("-v") ? #"{"Images":[{"ID":"\#(id)","SharedSize":"4MB","UniqueSize":"20MB","Containers":"0"}]}"# :
+                #"{"Type":"Build Cache","Size":"5MB"}"#
+        }
         if args == ["image", "ls", "--no-trunc", "--format", "{{json .}}"] {
             if FileManager.default.fileExists(atPath: marker.path) { return "" }
             return """
             {"ID":"\(id)","Repository":"demo","Tag":"latest","Size":"24MB","CreatedAt":"2020-03-03 15:43:02 +0000 UTC"}
-            {"ID":"\(id)","Repository":"demo","Tag":"v1","Size":"24MB"}
             {"ID":"--force","Repository":"bad","Tag":"test","Size":"1GB"}
             """
         }
@@ -31,7 +34,8 @@ private struct FakeCLI: CommandRunning {
     let images = try resources.docker().items
     #expect(images.count == 1)
     #expect(images.first?.activity?.source == .created)
-    #expect(images.first?.title == "demo:latest, demo:v1")
+    #expect(images.first?.title == "demo:latest")
+    #expect(images.first?.dockerInfo?.unique == "20MB")
     let result = await Cleanup(resources: resources).perform(images)
     #expect(result.receipts.count == 1)
     #expect(result.receipts.first?.trashed == nil)

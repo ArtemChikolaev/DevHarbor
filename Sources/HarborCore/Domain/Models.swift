@@ -122,7 +122,7 @@ package struct Candidate: Identifiable, Sendable {
     package let risk: Risk
     package let operation: Operation
     package var junk: JunkKind? = nil
-    var managedPaths: [URL] = []
+    package var managedPaths: [URL] = []
     var webCacheRoot: URL? = nil
     package var safeForJunkSelection: Bool {
         guard blockedReason == nil, activity != nil else { return false }
@@ -139,9 +139,14 @@ package struct Candidate: Identifiable, Sendable {
     package var includeWithApp = false
     package var missingRuntime = false
     package var blockedReason: String? = nil
-    var sdkVersion: String? = nil
+    package var sdkVersion: String? = nil
     package var snapshotBytes: Int64? = nil
     package var dataBytes: Int64? = nil
+    package var runtimeID: String?
+    package var xcodeKind: XcodeKind?
+    package var dockerInfo: DockerImageInfo?
+    package var sdkUsers: [String] = []
+    package var imagePaths: [String] = []
     package var url: URL? {
         if case .trash(let url, _) = operation { return url }
         return nil
@@ -161,6 +166,7 @@ package struct Findings: Sendable {
     package var items: [Candidate] = []
     package var notes: [String] = []
     package var dockerDiskBytes: Int64?
+    package var buildCacheSize: String?
     package init() {}
 }
 

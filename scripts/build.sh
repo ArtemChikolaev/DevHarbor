@@ -33,7 +33,7 @@ if otool -arch all -L "$executable" | grep -E '^[[:space:]]+(/Applications/|/Use
     echo "Unexpected dependency" >&2
     exit 1
 fi
-codesign --force --options runtime --sign "${CODESIGN_IDENTITY:--}" "$app"
+codesign --force --options runtime --entitlements Resources/DevHarbor.entitlements --sign "${CODESIGN_IDENTITY:--}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 lipo -archs "$executable"
 echo "$app"

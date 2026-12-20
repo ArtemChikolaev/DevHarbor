@@ -2,18 +2,20 @@ import Foundation
 
 package enum JunkKind: String, CaseIterable, Sendable {
     case temporary = "Временные файлы"
-    case logs = "Старые журналы"
+    case logs = "Журналы приложений"
     case reports = "Отчёты о сбоях"
     case partial = "Прерванные загрузки"
     case downloads = "Установщики и архивы"
     case caches = "Кэши приложений"
+    case packages = "Кэши пакетных менеджеров"
     case derived = "Сборки Xcode"
     case projects = "Зависимости и сборки проектов"
 
     package var days: Int {
         switch self {
         case .temporary: 7
-        case .partial, .logs: 14
+        case .partial: 14
+        case .caches, .packages, .derived, .logs: 0
         case .downloads: 90
         default: 30
         }
@@ -25,12 +27,30 @@ package enum JunkKind: String, CaseIterable, Sendable {
         case .logs, .reports: "doc.text.fill"
         case .partial, .downloads: "arrow.down.circle.fill"
         case .caches: "internaldrive.fill"
+        case .packages: "shippingbox.fill"
         case .derived, .projects: "hammer.fill"
         }
     }
 
-    var folder: Bool { self == .caches || self == .derived || self == .projects }
-    var risk: Risk { [.temporary, .logs, .reports].contains(self) ? .disposable : .review }
+    var folder: Bool { [.caches, .packages, .derived, .projects].contains(self) }
+
+    package var detail: String {
+        switch self {
+        case .caches: "Закройте приложения перед очисткой"
+        case .packages: "Пакеты придётся скачать заново"
+        case .derived: "Xcode заново создаст индексы и сборки"
+        case .logs: "Быстрый выбор только от 14 дней"
+        default: "От \(days) дн."
+        }
+    }
+
+    func risk(modified: Int, now: Date) -> Risk {
+        switch self {
+        case .temporary, .reports: .disposable
+        case .logs where modified <= Int(now.timeIntervalSince1970) - 14 * 86_400: .disposable
+        default: .review
+        }
+    }
 }
 
 package struct JunkFinder: Sendable {
@@ -49,6 +69,13 @@ package struct JunkFinder: Sendable {
     package func find(downloads: Bool, project: URL?, now: Date = Date()) throws -> Findings {
         let open = try OpenFiles()
         var result = Findings()
+        // This sparse disk contains volumes and images. It must never become a cleanup candidate.
+        let disk = home.appending(path: "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+        var diskInfo = stat()
+        if lstat(disk.path, &diskInfo) == 0, diskInfo.st_mode & S_IFMT == S_IFREG,
+           diskInfo.st_uid == getuid(), (try? trash.identity(disk)) != nil {
+            result.dockerDiskBytes = diskInfo.st_blocks * 512
+        }
         var seen = Set<Identity>()
         let logs = home.appending(path: "Library/Logs")
         let downloadRoot = home.appending(path: "Downloads")
@@ -113,6 +140,14 @@ package struct JunkFinder: Sendable {
             guard directory, !name.hasPrefix("com.apple."), !Inventory.knownCache(url, home: home),
                   !["cloudkit", "google", "devharbor"].contains(name) else { return nil }
             return .caches
+        }
+        for cache in Inventory.packageCaches {
+            try Task.checkCancellation()
+            let url = home.appending(path: cache.path)
+            if let item = try candidate(url: url, kind: .packages, now: now, open: open, title: cache.title),
+               case .trash(_, let id) = item.operation, seen.insert(id).inserted {
+                result.items.append(item)
+            }
         }
         try visit(builds, depth: 1) { _, directory in directory ? .derived : nil }
         if let project {
@@ -182,32 +217,35 @@ package struct JunkFinder: Sendable {
         guard let kind = item.junk, let url = item.url,
               kind != .projects || Self.isProjectOutput(url),
               let current = try candidate(url: url, kind: kind, now: now, open: open ?? OpenFiles()),
-              item.operation == current.operation, item.bytes == current.bytes, item.activity == current.activity else {
+              current.blockedReason == nil, item.operation == current.operation,
+              item.bytes == current.bytes, item.activity == current.activity else {
             throw HarborError("Объект изменился или используется. Обновите результаты.")
         }
     }
 
-    private func candidate(url: URL, kind: JunkKind, now: Date, open: OpenFiles) throws -> Candidate? {
+    private func candidate(url: URL, kind: JunkKind, now: Date, open: OpenFiles, title: String? = nil) throws -> Candidate? {
         var info = stat()
-        let cutoff = Int(now.timeIntervalSince1970) - kind.days * 86_400
+        let cutoff = kind.days == 0 ? Int.max : Int(now.timeIntervalSince1970) - kind.days * 86_400
         guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
-              info.st_mtimespec.tv_sec <= cutoff, !open.contains(info), let id = try? trash.identity(url) else { return nil }
+              info.st_mtimespec.tv_sec <= cutoff, let id = try? trash.identity(url) else { return nil }
         let bytes: Int64
         var modified = info.st_mtimespec.tv_sec
+        var busy = open.contains(info)
         if kind.folder {
             guard info.st_mode & S_IFMT == S_IFDIR,
                   let scan = try? DiskScanner(checking: open).size(url), scan.skipped == 0,
-                  !scan.hasOpenFiles, !scan.mixedOwnership,
-                  !scan.containsRepository, scan.newestModification <= cutoff else { return nil }
+                  !scan.mixedOwnership, !scan.containsRepository, scan.newestModification <= cutoff else { return nil }
+            busy = busy || scan.hasOpenFiles
             bytes = scan.bytes
             modified = scan.newestModification
         } else {
             guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
             bytes = info.st_blocks * 512
         }
-        guard bytes > 0 else { return nil }
-        return Candidate(title: url.lastPathComponent, subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
-                         icon: kind.symbol, bytes: bytes, risk: kind.risk, operation: .trash(url, id), junk: kind,
-                         activity: .modified(modified))
+        guard bytes > 0, !busy || kind.days == 0 else { return nil }
+        return Candidate(title: title ?? url.lastPathComponent, subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
+                         icon: kind.symbol, bytes: bytes, risk: kind.risk(modified: modified, now: now),
+                         operation: .trash(url, id), junk: kind,
+                         activity: .modified(modified), blockedReason: busy ? "Используется" : nil)
     }
 }

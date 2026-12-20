@@ -47,7 +47,7 @@ private extension Sandbox {
     #expect(all.filter { $0.risk == .disposable }.count == 2)
 }
 
-@Test func foldersRequireOldContentsAndProjectManifest() throws {
+@Test func projectsRequireOldContentsAndManifestWhileCachesShowRecentChanges() throws {
     let box = try Sandbox()
     let project = box.home.appending(path: "projects")
     for folder in ["projects/one/node_modules", "projects/two/build", "projects/three/.build",
@@ -63,10 +63,12 @@ private extension Sandbox {
     try box.file("projects/one/package.json")
     try box.file("projects/three/Package.swift")
     let found = try box.junk.find(downloads: false, project: project).items
-    #expect(found.count == 4)
+    #expect(found.count == 5)
+    let recent = try #require(found.first { $0.title == "Fresh" })
+    #expect(recent.risk == .review && recent.activity?.days(at: Date()) == 0)
     #expect(Set(found.compactMap(\.junk)) == [.projects, .caches, .derived])
     #expect(!found.contains { $0.title == "build" })
-    let cache = try #require(found.first { $0.junk == .caches })
+    let cache = try #require(found.first { $0.title == "Example" })
     try box.file("Library/Caches/Example/new")
     #expect(throws: HarborError.self) { try box.junk.revalidate(cache) }
     try FileManager.default.removeItem(at: project.appending(path: "one/package.json"))
@@ -85,4 +87,54 @@ private extension Sandbox {
     try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: box.home)
     let result = try box.junk.find(downloads: false, project: alias)
     #expect(result.items.isEmpty && !result.notes.isEmpty)
+}
+
+@Test func packageCachesAreUniqueAndRecentLogsNeedReview() throws {
+    let box = try Sandbox()
+    try box.file("Library/Caches/pip/wheel")
+    try box.file(".npm/_cacache/pkg")
+    try box.file(".npm/token")
+    try box.file("Library/Caches/JetBrains/history")
+    try box.file("Library/Caches/Google/AndroidStudio/history")
+    try box.file("Library/Caches/com.apple.Test/blob")
+    try box.file("Library/Developer/Xcode/Archives/dsym")
+    try box.file("Library/Developer/Xcode/DerivedData/demo/blob")
+    try box.file("Library/Logs/app/debug.log")
+    try age(box.file("Library/Logs/app/old.log"), days: 15)
+    try box.file("projects/app/package.json")
+    try box.file("projects/app/node_modules/.package-lock.json")
+    let items = try box.junk.find(downloads: false, project: box.home.appending(path: "projects")).items
+    #expect(items.count == 5)
+    #expect(items.filter { $0.junk == .packages }.count == 2)
+    #expect(items.filter { $0.junk == .derived }.count == 1)
+    #expect(items.filter { $0.risk == .disposable }.map(\.title) == ["old.log"])
+    #expect(Set(items.map(\.id)).count == items.count)
+    let npm = try #require(items.first { $0.title.contains("npm") })
+    try box.junk.revalidate(npm)
+    try box.file(".npm/_cacache/extra")
+    #expect(throws: HarborError.self) { try box.junk.revalidate(npm) }
+}
+
+@Test func openCachesRemainVisibleButCannotBeMoved() throws {
+    let box = try Sandbox()
+    let file = try box.file("Library/Caches/Example/file")
+    let appCache = try #require(box.junk.find(downloads: false, project: nil).items.first)
+    let handle = try FileHandle(forReadingFrom: file)
+    defer { try? handle.close() }
+    let busy = try #require(box.junk.find(downloads: false, project: nil).items.first)
+    #expect(busy.blockedReason != nil && busy.id == appCache.id)
+    #expect(throws: HarborError.self) { try box.junk.revalidate(appCache) }
+}
+
+@Test func dockerDiskIsInformationalAndUsesAllocatedBlocks() throws {
+    let box = try Sandbox()
+    let file = try box.file("Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: 1024 * 1024 * 1024)
+    try handle.close()
+    let result = try box.junk.find(downloads: false, project: nil)
+    #expect(result.items.isEmpty)
+    var info = stat()
+    #expect(lstat(file.path, &info) == 0)
+    #expect(result.dockerDiskBytes == info.st_blocks * 512)
 }

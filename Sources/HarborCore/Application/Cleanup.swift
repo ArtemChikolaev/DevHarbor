@@ -22,11 +22,13 @@ package struct Cleanup: Sendable {
     }
 
     package func perform(_ items: [Candidate], app: Application? = nil,
+                         batchTitle: String = "Перенос в Корзину",
                          shouldProceed: @Sendable (Int) async -> Bool = { _ in true },
                          record: (@Sendable (Receipt) throws -> Void)? = nil,
                          systemMove: (@Sendable (URL, Identity) async throws -> URL)? = nil,
                          isRunning: @Sendable (Application) -> Bool = { _ in false }) async -> Outcome {
         if let app, let failure = preflight(items, app: app) { return Outcome(failure: failure) }
+        let batchID = UUID()
         var outcome = Outcome()
         var openFiles: OpenFiles?
         for (index, item) in items.enumerated() {
@@ -63,7 +65,8 @@ package struct Cleanup: Sendable {
                     identity = nil
                 }
                 let receipt = Receipt(id: UUID(), date: Date(), title: item.title, bytes: item.bytes,
-                                      original: item.url, trashed: destination, identity: identity)
+                                      original: item.url, trashed: destination, identity: identity,
+                                      batchID: batchID, batchTitle: batchTitle)
                 outcome.receipts.append(receipt)
                 do { try record?(receipt) }
                 catch {

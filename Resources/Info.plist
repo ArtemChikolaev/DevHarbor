@@ -8,11 +8,12 @@
     <key>CFBundleIconFile</key><string>DevHarbor</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
-    <key>CFBundleShortVersionString</key><string>1.0.1</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>1.0.2</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSAppleEventsUsageDescription</key><string>Если обычный перенос запрещён, DevHarbor попросит Finder переместить выбранное приложение или файл автозапуска в Корзину.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Для анализа выбранных папок и переноса отмеченных сборок в Корзину после подтверждения.</string>
     <key>NSDesktopFolderUsageDescription</key><string>Для анализа Рабочего стола и переноса выбранных сборок в Корзину после подтверждения.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Для поиска старых загрузок и переноса выбранных файлов в Корзину после подтверждения.</string>

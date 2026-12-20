@@ -107,6 +107,7 @@ package struct Candidate: Identifiable, Sendable {
 package struct Findings: Sendable {
     package var items: [Candidate] = []
     package var notes: [String] = []
+    package var dockerDiskBytes: Int64?
     package init() {}
 }
 
@@ -118,6 +119,8 @@ package struct Receipt: Codable, Identifiable, Sendable {
     package let original: URL?
     package let trashed: URL?
     let identity: Identity?
+    package var batchID: UUID? = nil
+    package var batchTitle: String? = nil
     package var restored = false
 }
 

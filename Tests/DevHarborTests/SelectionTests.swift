@@ -46,3 +46,22 @@ import Testing
     model.age = .old
     #expect(model.current == nil && model.selected.isEmpty)
 }
+
+@MainActor
+@Test func hidingRecentJunkRemovesItFromSelection() {
+    let model = Model()
+    model.page = .junk
+    model.findings.items = [1, 7, 9].map { days in
+        Candidate(title: "Cache", subtitle: "", icon: "", bytes: 42, risk: .review,
+                  operation: .android("demo-\(days)"), junk: .caches,
+                  activity: Activity(Date(timeIntervalSinceNow: Double(days) * -86400), source: .modified),
+                  blockedReason: days == 9 ? "Busy" : nil)
+    }
+    model.selectVisible { _ in true }
+    #expect(model.chosen.count == 2)
+    model.hideRecent = true
+    #expect(model.visibleResources.count == 2)
+    #expect(model.chosen.map(\.id) == ["avd:demo-7"])
+    model.hideRecent = false
+    #expect(model.selected.count == 1)
+}

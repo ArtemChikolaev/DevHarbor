@@ -29,7 +29,7 @@ enum Page: String, CaseIterable, Identifiable {
     var caption: String {
         switch self {
         case .overview: "Хранилище Mac и инструменты очистки"
-        case .junk: "Временные файлы, старые журналы, кэши и следы сборок"
+        case .junk: "Кэши, журналы, временные файлы и следы сборок"
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
         case .simulators: "Устаревшие • запуск более 90 дней назад или от 30 дней без рантайма"
@@ -58,6 +58,7 @@ extension Collection where Element == Candidate {
 final class Model {
     var page: Page = .overview
     var includeDownloads = false
+    var hideRecent = false { didSet { filtersChanged() } }
     var projectFolder: URL?
     var volume = Volume.startup()
     var findings = Findings()
@@ -83,9 +84,10 @@ final class Model {
 
     var visibleResources: [Candidate] {
         guard page != .applications else { return findings.items }
-        if query.isEmpty && !missingOnly && age == .all { return findings.items }
+        if query.isEmpty && !missingOnly && !hideRecent && age == .all { return findings.items }
         let now = Date()
         return findings.items.filter { item in
+            (!hideRecent || (item.activity?.days(at: now) ?? 0) >= 7) &&
             age.matches(item.activity, now: now) && (!missingOnly || item.missingRuntime) &&
             (query.isEmpty || [item.title, item.subtitle, item.id, item.cacheGroup ?? ""].contains { $0.localizedCaseInsensitiveContains(query) })
         }
@@ -102,8 +104,26 @@ final class Model {
         default: "В Корзину…"
         }
     }
+    private var batchTitle: String {
+        switch page {
+        case .applications:
+            guard let current else { return "Очистка данных приложений" }
+            let action = selected.contains(current.id) ? "Удаление приложения" : "Очистка данных"
+            return "\(action) «\(current.name)»"
+        case .simulators: return "Удаление эмуляторов"
+        case .docker: return "Удаление образов Docker"
+        case .caches: return "Очистка кэшей и сборок"
+        case .junk:
+            let groups = Set(chosen.compactMap(\.junk))
+            if groups.count == 1, let group = groups.first { return "Очистка • " + group.rawValue }
+            return "Очистка мусора"
+        default: return "Перенос в Корзину"
+        }
+    }
+
     var selected = Set<String>()
     var history: [Receipt] = []
+    var restoreStates: [UUID: Receipt.RestoreState] = [:]
     let disk = DiskSession()
     private var loading = false
     var busy: Bool { page == .disk ? disk.busy : loading }
@@ -179,6 +199,7 @@ final class Model {
         query = ""
         age = .all
         missingOnly = false
+        hideRecent = false
         status = nil
         selected = []
         findings = Findings()
@@ -216,7 +237,18 @@ final class Model {
         case .simulators:
             start({ [resources] in try resources.simulators() }) { self.findings = $0 }
         case .history:
-            start({ [journal] in try journal.load() }) { self.history = $0 }
+            start({ [journal] in
+                let records = try journal.load()
+                var states: [UUID: Receipt.RestoreState] = [:]
+                for record in records where !record.restored && record.trashed != nil {
+                    try Task.checkCancellation()
+                    states[record.id] = record.restoreState
+                }
+                return (records, states)
+            }) { records, states in
+                self.history = records
+                self.restoreStates = states
+            }
         }
     }
 
@@ -293,6 +325,7 @@ final class Model {
         let items = chosen
         guard !changing, !items.isEmpty else { return }
         let app = current
+        let title = batchTitle
         completed = 0
         batchCount = items.count
         stopRequested = false
@@ -304,7 +337,7 @@ final class Model {
         start({ [inventory, journal] in
             do { try journal.prepare() }
             catch { return Outcome(failure: "История недоступна. Операция отменена. \(error.localizedDescription)") }
-            var result = await Cleanup(inventory: inventory).perform(items, app: app, shouldProceed: proceed,
+            var result = await Cleanup(inventory: inventory).perform(items, app: app, batchTitle: title, shouldProceed: proceed,
                                                                    record: journal.record, systemMove: WorkspaceTrash.move) {
                 !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty
             }
@@ -320,7 +353,7 @@ final class Model {
                 self.history.insert(contentsOf: outcome.receipts, at: 0)
                 self.disk.markStale()
             }
-            let summary = "Выполнено операций: \(outcome.receipts.count) из \(items.count)"
+            let summary = "Обработано объектов: \(outcome.receipts.count) из \(items.count)"
             if !outcome.failures.isEmpty {
                 self.message = ([summary] + outcome.failures + [self.message].compactMap { $0 }).joined(separator: "\n")
             }

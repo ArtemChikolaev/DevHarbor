@@ -47,6 +47,19 @@ package struct Trash: Recycling {
 }
 
 package extension Receipt {
+    enum RestoreState: Sendable { case available, finder, missing }
+
+    var restoreState: RestoreState {
+        guard let trashed, let identity else { return .missing }
+        if requiresFinder { return .finder }
+        var info = stat()
+        guard lstat(trashed.path, &info) == 0 else { return errno == ENOENT ? .missing : .finder }
+        guard info.st_dev == identity.device, info.st_ino == identity.inode,
+              info.st_birthtimespec.tv_sec == identity.created, info.st_birthtimespec.tv_nsec == identity.nanos
+        else { return .missing }
+        return info.st_uid == getuid() ? .available : .finder
+    }
+
     var requiresFinder: Bool {
         guard let trashed else { return false }
         return original?.path.hasPrefix("/Library/") == true ||

@@ -32,24 +32,31 @@ package struct Inventory: Sendable {
         }
     }
 
-    private static let rules = [
-        Rule("Library/Developer/Xcode/DerivedData", "Xcode · Derived Data", "Индексы пересоздадутся при следующей сборке", "hammer.fill"),
-        Rule("Library/Developer/Xcode/iOS DeviceSupport", "Xcode · Device Support", "Символы нужны для отладки старых устройств", "iphone", .data),
-        Rule("Library/Developer/Xcode/Archives", "Xcode · Архивы", "Можно потерять сборку и её dSYM", "archivebox.fill", .data),
-        Rule("Library/Caches/com.apple.dt.Xcode", "Xcode", "IDE пересоздаст кэш при запуске", "hammer.fill"),
+    private static let packageRules = [
         Rule("Library/Caches/org.swift.swiftpm", "Swift Package Manager", "SwiftPM может повторно скачать пакеты", "swift"),
-        Rule("Library/Logs/CoreSimulator", "Simulator · Логи", "Исчезнут журналы для диагностики", "iphone"),
         Rule("Library/Caches/Homebrew", "Homebrew", "Пакеты придётся скачать заново", "shippingbox.fill"),
         Rule("Library/Caches/pip", "Python · pip", "pip заново скачает пакеты или соберёт wheel", "shippingbox.fill"),
         Rule("Library/Caches/uv", "Python · uv", "uv повторно скачает или соберёт пакеты", "shippingbox.fill"),
         Rule("Library/Caches/Yarn", "Yarn", "Yarn может заново скачать зависимости", "shippingbox.fill"),
         Rule(".npm/_cacache", "Node.js · npm", "npm может повторно скачать пакеты", "cube.fill"),
-        Rule(".npm/_logs", "Node.js · Логи", "Исчезнет история ошибок npm", "doc.text.fill"),
         Rule("Library/Caches/go-build", "Go", "Следующая сборка Go займёт больше времени", "hammer.fill"),
         Rule(".cargo/registry/cache", "Rust · Cargo", "Cargo потребуется сеть для загрузки пакетов", "shippingbox.fill"),
         Rule(".gradle/caches", "Gradle", "Сборка без сети может перестать работать", "square.stack.3d.up.fill", .data),
-        Rule(".gradle/wrapper/dists", "Gradle · Дистрибутивы", "Gradle Wrapper заново скачает дистрибутивы", "shippingbox.fill", .data),
         Rule("Library/Caches/CocoaPods", "CocoaPods", "CocoaPods заново загрузит зависимости", "cube.fill"),
+    ]
+
+    static var packageCaches: [(path: String, title: String)] {
+        packageRules.map { ($0.path, $0.title) }
+    }
+
+    private static let rules = packageRules + [
+        Rule("Library/Developer/Xcode/DerivedData", "Xcode · Derived Data", "Индексы пересоздадутся при следующей сборке", "hammer.fill"),
+        Rule("Library/Developer/Xcode/iOS DeviceSupport", "Xcode · Device Support", "Символы нужны для отладки старых устройств", "iphone", .data),
+        Rule("Library/Developer/Xcode/Archives", "Xcode · Архивы", "Можно потерять сборку и её dSYM", "archivebox.fill", .data),
+        Rule("Library/Caches/com.apple.dt.Xcode", "Xcode", "IDE пересоздаст кэш при запуске", "hammer.fill"),
+        Rule("Library/Logs/CoreSimulator", "Simulator · Логи", "Исчезнут журналы для диагностики", "iphone"),
+        Rule(".npm/_logs", "Node.js · Логи", "Исчезнет история ошибок npm", "doc.text.fill"),
+        Rule(".gradle/wrapper/dists", "Gradle · Дистрибутивы", "Gradle Wrapper заново скачает дистрибутивы", "shippingbox.fill", .data),
         Rule("Library/Caches/JetBrains", "JetBrains", "Можно потерять локальную историю IDE", "terminal.fill", .data),
         Rule("Library/Logs/JetBrains", "JetBrains · Логи", "Исчезнут журналы для диагностики", "doc.text.fill"),
         Rule("Library/Caches/Google/AndroidStudio", "Android Studio", "IDE пересоздаст кэш при запуске", "terminal.fill", .data),

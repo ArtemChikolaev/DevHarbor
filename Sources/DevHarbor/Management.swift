@@ -71,6 +71,7 @@ struct FindingsView: View {
                 HStack {
                     Toggle("Включить Загрузки", isOn: $model.includeDownloads)
                         .onChange(of: model.includeDownloads) { model.reload() }
+                    Toggle("Скрыть за последние 7 дней", isOn: $model.hideRecent)
                     Spacer()
                     if let project = model.projectFolder {
                         Text(project.lastPathComponent).lineLimit(1).help(project.path)
@@ -110,6 +111,16 @@ struct FindingsView: View {
                         }
                     }
                 }
+                if model.page == .junk, let bytes = model.findings.dockerDiskBytes, model.query.isEmpty,
+                   !model.hideRecent, model.age == .all {
+                    HStack {
+                        Image(systemName: "shippingbox")
+                        Text("Диск Docker • \(bytes.size)").fontWeight(.medium)
+                        Text("Содержит тома и образы. В сумму не входит.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("К образам Docker") { model.navigate(.docker) }.buttonStyle(.link)
+                    }.font(.callout)
+                }
                 if items.isEmpty {
                     Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: model.findings.items.isEmpty ? "Обновите список для новой проверки." : "Измените фильтры или запрос.")
                 } else {
@@ -124,11 +135,17 @@ struct FindingsView: View {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
                             if items.total > 0 { Text("•  \(items.total.size)").foregroundStyle(.secondary) }
+                            if model.page == .junk, items.contains(where: { $0.blockedReason != nil }) {
+                                Text("Доступно \(items.filter { $0.blockedReason == nil }.total.size)")
+                                    .foregroundStyle(.secondary)
+                                    .help("Закройте приложения и обновите список, чтобы проверить занятые файлы.")
+                            }
                             Spacer()
                             if model.page == .junk {
-                                Button("Выбрать временные и логи") {
+                                Button("Выбрать устаревшие") {
                                     model.selectVisible { $0.risk == .disposable }
-                                }.help("Только старые временные файлы, журналы и отчёты о сбоях")
+                                }.disabled(!items.contains { $0.risk == .disposable && $0.blockedReason == nil })
+                                    .help("Только старые временные файлы, журналы и отчёты о сбоях")
                             }
                             if model.page == .caches {
                                 Button("Кэши от 30 дней") {
@@ -153,9 +170,11 @@ struct FindingsView: View {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             if model.page == .junk {
-                                ForEach(JunkKind.allCases, id: \.self) { group in
-                                    let members = visible.filter { $0.junk == group }
-                                    if !members.isEmpty { category(group, members) }
+                                let groups = Dictionary(grouping: visible, by: \.junk)
+                                ForEach(groups.keys.compactMap { $0 }.sorted {
+                                    (groups[$0]?.total ?? 0) > (groups[$1]?.total ?? 0)
+                                }, id: \.self) { group in
+                                    if let members = groups[group] { category(group, members) }
                                 }
                             } else if model.page == .caches {
                                 ForEach(CacheSection.sections(visible)) { group in
@@ -201,7 +220,8 @@ struct FindingsView: View {
     }
 
     @ViewBuilder private func category(_ group: JunkKind, _ members: [Candidate]) -> some View {
-        let ids = Set(members.map(\.id))
+        let available = members.filter { $0.blockedReason == nil }
+        let ids = Set(available.map(\.id))
         let count = model.selected.intersection(ids).count
         HStack {
             Button {
@@ -210,25 +230,41 @@ struct FindingsView: View {
                 HStack(spacing: 12) {
                     Image(systemName: expanded.contains(group) ? "chevron.down" : "chevron.right")
                         .frame(width: 14).foregroundStyle(.secondary)
-                    Glyph(name: members[0].icon, color: members[0].risk == .disposable ? .teal : .orange)
+                    Glyph(name: members[0].icon, color: group.days == 0 ? .blue : .teal)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(group.rawValue).fontWeight(.semibold)
-                        Text("Старше \(group.days) дн. • выбрано \(count) из \(members.count)")
-                            .font(.callout).foregroundStyle(.secondary)
+                        Text(group.detail).font(.callout).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Text("Выбрано \(count) из \(ids.count)")
+                            if ids.count < members.count {
+                                Label("Занято: \(members.count - ids.count)", systemImage: "lock.fill").foregroundStyle(.orange)
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text(members.total.size).monospacedDigit()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(members.total.size).monospacedDigit()
+                        if ids.count < members.count {
+                            Text("Доступно \(available.total.size)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if group == .projects || group == .downloads {
-                Text("Вручную").foregroundStyle(.orange).frame(width: 108)
+            let bulk = Set(available.filter { item in
+                item.risk == .disposable || group == .partial ||
+                    ([.caches, .derived].contains(group) && (item.activity?.days(at: Date()) ?? 0) >= 30)
+            }.map(\.id))
+            if bulk.isEmpty {
+                Text("Вручную").foregroundStyle(.orange).frame(width: 116)
             } else {
-                Button(count == members.count ? "Снять выбор" : "Выбрать все") {
-                    if count == members.count { model.selected.subtract(ids) }
-                    else { model.selected.formUnion(ids) }
-                }.frame(width: 108)
+                let all = bulk.isSubset(of: model.selected)
+                Button(all ? "Снять выбор" : (group.days == 0 ? "Устаревшие" : "Выбрать все")) {
+                    if all { model.selected.subtract(bulk) }
+                    else { model.selected.formUnion(bulk) }
+                }.frame(width: 116)
+                    .help("Только доступные объекты. Журналы от 14 дней, кэши и сборки от 30 дней.")
             }
-        }.frame(height: 64)
+        }.frame(minHeight: 76)
         if expanded.contains(group) {
             ForEach(members) { item in
                 Divider()
@@ -295,7 +331,7 @@ struct Review: View {
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
             if let app = model.current, model.selected.contains(app.id) {
-                Text("macOS может запросить подтверждение администратора. Если пакет останется на месте, связанные файлы будут сохранены.")
+                Text("Если прав недостаточно, DevHarbor запросит перенос через Finder. macOS может попросить доступ к Finder и пароль администратора. Связанные файлы перемещаются только после приложения.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if model.findings.items.contains(where: { $0.risk == .service }) {
                     Text("Обнаружена служба. Неотмеченные файлы автозапуска останутся. Запущенную службу может потребоваться остановить через деинсталлятор разработчика или перезагрузить Mac.")
@@ -326,56 +362,5 @@ struct Review: View {
                 }.buttonStyle(.borderedProminent).tint(.red)
             }.controlSize(.large)
         }.padding(26).frame(width: 570)
-    }
-}
-
-struct HistoryView: View {
-    @Bindable var model: Model
-
-    var body: some View {
-        if model.history.isEmpty {
-            Placeholder(icon: "clock.arrow.circlepath", title: "История пуста",
-                        detail: "Здесь появятся выполненные операции и кнопки восстановления.")
-        } else {
-            let records = model.history.filter { model.age.matches(Activity($0.date, source: .created)) }
-            VStack {
-                HStack {
-                    Text("По дате операции")
-                    AgePicker(selection: $model.age)
-                    Text("• \(records.count)").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Очистить всю историю…") { model.clearHistory = true }
-                }.padding(.bottom, 6)
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(records) { record in
-                            HStack {
-                                Glyph(name: record.restored ? "checkmark" : "trash", color: record.restored ? .teal : .blue)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(record.title).fontWeight(.medium).lineLimit(1)
-                                    Text(record.original?.shortPath ?? "Безвозвратное удаление")
-                                        .lineLimit(1).truncationMode(.middle)
-                                        .foregroundStyle(.secondary).help(record.original?.path ?? "")
-                                }
-                                Spacer()
-                                Text(record.date.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary)
-                                if record.restored { Text("Восстановлено").foregroundStyle(.teal) }
-                                else if let file = record.trashed, record.requiresFinder {
-                                    Button("В Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-                                        .help("Восстановите файл через Finder. Могут потребоваться права администратора")
-                                } else if record.trashed != nil {
-                                    Button("Восстановить") { model.restore(record) }
-                                }
-                            }.frame(height: 65)
-                            Divider()
-                        }
-                    }.padding(.horizontal, 16)
-                }.panel()
-            }
-            .alert("Очистить всю историю?", isPresented: $model.clearHistory) {
-                Button("Отмена", role: .cancel) {}
-                Button("Очистить", role: .destructive) { model.eraseHistory() }
-            } message: { Text("Файлы останутся в Корзине. Вернуть их можно будет через Finder.") }
-        }
     }
 }

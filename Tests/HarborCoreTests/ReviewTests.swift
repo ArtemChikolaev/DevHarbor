@@ -91,3 +91,50 @@ private struct StagedTrash: Recycling {
     #expect(try scan().isEmpty)
     #expect(throws: HarborError.self) { try scanner.revalidate(match, now: now) }
 }
+
+@Test func historyPreservesBatchIdentityAcrossPendingAndSavedRecords() async throws {
+    let box = try Sandbox()
+    let journal = Journal(directory: box.home)
+    try journal.prepare()
+    let trash = StagedTrash(box: box.home)
+    let items = try ["Library/Logs/a.log", "Library/Caches/b", "Library/Logs/c.log"].map { name in
+        let file = try box.file(name)
+        return Candidate(title: name, subtitle: "", icon: "", bytes: 42, risk: .review,
+                         operation: .trash(file, try trash.identity(file)))
+    }
+    let cleanup = Cleanup(trash: trash)
+    let first = await cleanup.perform(Array(items.prefix(2)), batchTitle: "Очистка мусора", record: journal.record)
+    #expect(first.receipts.count == 2)
+    try journal.save(journal.load())
+    let second = await cleanup.perform([items[2]], batchTitle: "Очистка мусора", record: journal.record)
+    #expect(second.receipts.count == 1)
+    var receipts = try journal.load()
+    receipts[0].restored = true
+    let groups = HistoryOperation.group(receipts)
+    #expect(groups.count == 2)
+    #expect(groups.allSatisfy { !$0.estimated && $0.title == "Очистка мусора" })
+    #expect(groups.first?.records.first?.restored == true)
+    #expect(groups.last?.bytes == 84)
+}
+
+@Test func legacyRecordsUseGapsAndNeverMergePermanentActions() throws {
+    let date = Date()
+    let records = (0..<5).map { offset in
+        Receipt(id: UUID(), date: date.addingTimeInterval([0, -1, -12, -13, -14][offset]),
+                title: "Record", bytes: 3, original: URL(filePath: "/Library/Logs/demo.log"),
+                trashed: offset < 3 ? URL(filePath: "/.Trash/file") : nil, identity: nil)
+    }
+    let data = try JSONEncoder().encode(records)
+    #expect(!String(decoding: data, as: UTF8.self).contains("batchID"))
+    let groups = HistoryOperation.group(try JSONDecoder().decode([Receipt].self, from: data))
+    #expect(groups.map { $0.records.count } == [2, 1, 1, 1])
+    #expect(groups.first?.title == "Очистка журналов")
+    #expect(groups.allSatisfy { $0.estimated })
+}
+
+@Test func legacyCacheNamedLikeAnAppIsNotAnUninstall() {
+    let cached = Receipt(id: UUID(), date: Date(), title: "test.app", bytes: 42,
+                         original: URL.homeDirectory.appending(path: "Library/Caches/example.app"),
+                         trashed: URL(filePath: "/.Trash/example.app"), identity: nil)
+    #expect(HistoryOperation.group([cached]).first?.title == "Очистка кэшей")
+}

@@ -202,3 +202,22 @@ final class Sandbox {
     let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app)
     #expect(result.receipts.isEmpty && result.failures.count == 1)
 }
+
+@Test func movedApplicationCanBeFollowedByVerifiedService() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Demo"))
+    let file = try box.file("Library/LaunchAgents/demo.plist")
+    let program = app.url.appending(path: "Contents/Worker").path
+    try PropertyListSerialization.data(fromPropertyList: ["Program": program], format: .xml, options: 0).write(to: file)
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    #expect(items.map(\.risk) == [.data, .service])
+    let output = await Cleanup(inventory: box.inventory).perform(items, app: app, systemMove: { [home = box.home] source, expected in
+        let actual = try Trash().identity(source)
+        #expect(expected == actual)
+        let target = home.appending(component: UUID().uuidString)
+        try FileManager.default.moveItem(at: source, to: target)
+        return target
+    })
+    #expect(output.failures.isEmpty)
+    #expect(output.receipts.count == 2)
+}

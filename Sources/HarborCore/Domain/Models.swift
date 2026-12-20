@@ -1,0 +1,112 @@
+import Foundation
+
+package struct HarborError: LocalizedError, Sendable {
+    package let errorDescription: String?
+    package init(_ detail: String) { errorDescription = detail }
+}
+
+package struct Entry: Identifiable, Sendable {
+    package let url: URL
+    package let bytes: Int64
+    package let folder: Bool
+    package var id: String { url.path }
+}
+
+package struct Scan: Sendable {
+    package var children: [Entry] = []
+    package var largest: [Entry] = []
+    package var bytes: Int64 = 0
+    package var count = 0
+    package var skipped = 0
+}
+
+package typealias ProgressSink = @Sendable (Int) -> Void
+package protocol Measuring: Sendable {
+    func measure(_ root: URL, details: Bool, progress: ProgressSink) throws -> Scan
+}
+
+package extension Measuring {
+    func size(_ url: URL) throws -> Scan {
+        try measure(url, details: false, progress: { _ in })
+    }
+}
+
+package struct Identity: Codable, Hashable, Sendable {
+    let device: Int32
+    let inode: UInt64
+    let created: Int
+    let nanos: Int
+}
+
+package struct Application: Sendable, Identifiable, Hashable {
+    package let url: URL
+    package let name: String
+    let bundleName: String?
+    package let bundleID: String
+    package let version: String
+    package var id: String { url.path }
+}
+
+package enum Risk: String, Sendable {
+    case cache = "Кэш"
+    case data = "Данные"
+    case possible = "По имени"
+    case permanent = "Без возврата"
+}
+
+package enum Operation: Sendable, Equatable {
+    case trash(URL, Identity)
+    case simulator(UUID)
+    case android(String)
+    case image(String)
+}
+
+package struct Candidate: Identifiable, Sendable {
+    package let title: String
+    package let subtitle: String
+    package let icon: String
+    package let bytes: Int64?
+    package let risk: Risk
+    package let operation: Operation
+    package var url: URL? {
+        if case .trash(let url, _) = operation { return url }
+        return nil
+    }
+    package var id: String {
+        switch operation {
+        case .trash(let url, _): return url.path
+        case .simulator(let uuid): return uuid.uuidString
+        case .android(let name): return "avd:" + name
+        case .image(let id): return id
+        }
+    }
+}
+
+package struct Findings: Sendable {
+    package var items: [Candidate] = []
+    package var notes: [String] = []
+    package init() {}
+}
+
+package struct Receipt: Codable, Identifiable, Sendable {
+    package let id: UUID
+    package let date: Date
+    package let title: String
+    package let bytes: Int64?
+    package let original: URL?
+    package let trashed: URL?
+    let identity: Identity?
+    package var restored = false
+}
+
+package protocol Recycling: Sendable {
+    func identity(_ url: URL) throws -> Identity
+    func move(_ source: URL, expected: Identity) throws -> URL
+    func restore(_ receipt: Receipt) throws
+}
+
+package protocol CommandRunning: Sendable {
+    func run(_ tool: Tool, _ arguments: [String]) throws -> Data
+}
+
+package enum Tool: Sendable { case simulator, android, docker }

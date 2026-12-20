@@ -76,6 +76,7 @@ package struct ApplicationRestore: Identifiable, Sendable {
         }
         try preflight()
         try journal.prepare()
+        // loadForRestore reconciles completed moves even after interruption.
         for record in pending {
             let (source, target, finder) = try validate(record)
             if record.isLaunchItem {
@@ -92,8 +93,8 @@ package struct ApplicationRestore: Identifiable, Sendable {
                 throw HarborError("Проверьте возвращённый объект в Finder.")
             }
             history[index].restored = true
-            try journal.save(history)
         }
+        try journal.save(history)
     }
 }
 

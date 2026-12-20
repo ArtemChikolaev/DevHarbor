@@ -7,6 +7,20 @@ final class DiskSession {
     private let scanner: any Measuring
     private var parents: [URL] = []
     private var snapshots: [URL: Scan] = [:]
+    private var recency: [URL] = []
+    var cachedCount: Int { snapshots.count }
+
+    private func cache(_ scan: Scan, at url: URL) {
+        guard scan.children.count <= 4096 else { return }
+        snapshots[url] = scan
+        recency.append(url)
+        while recency.count > 12 || snapshots.values.reduce(0, { $0 + $1.children.count + $1.largest.count }) > 8192 {
+            let victim = recency.removeFirst()
+            snapshots[victim] = nil
+            staleFolders.remove(victim)
+        }
+    }
+
     private var staleFolders = Set<URL>()
     private var job: Task<Void, Never>?
     private var generation = 0
@@ -46,6 +60,7 @@ final class DiskSession {
     func refresh() {
         guard let root else { return }
         snapshots.removeAll()
+        recency.removeAll()
         staleFolders.removeAll()
         begin(root)
     }
@@ -66,7 +81,11 @@ final class DiskSession {
         stale = staleFolders.contains(url)
         problem = nil
         scan = snapshots[url]
-        guard scan == nil else { return }
+        guard scan == nil else {
+            recency.removeAll { $0 == url }
+            recency.append(url)
+            return
+        }
         let token = generation
         let update: ProgressSink = { [weak self] value in
             Task { @MainActor in
@@ -77,7 +96,7 @@ final class DiskSession {
         job = Task { [weak self, scanner] in
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .utility) {
-                try scanner.measure(url, details: true, progress: update)
+                try await ScanQueue.shared.run { try scanner.measure(url, details: true, progress: update) }
             }
             let result = await withTaskCancellationHandler {
                 await worker.result
@@ -87,7 +106,7 @@ final class DiskSession {
             switch result {
             case .success(let scan):
                 self.scan = scan
-                if !self.stale { self.snapshots[url] = scan }
+                if !self.stale { self.cache(scan, at: url) }
             case .failure(let error): self.problem = error.localizedDescription
             }
         }

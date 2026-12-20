@@ -71,7 +71,7 @@ package struct JunkFinder: Sendable {
         self.trash = trash
     }
 
-    package func find(downloads: Bool, project: URL?, now: Date = Date()) throws -> Findings {
+    package func find(downloads: Bool, project: URL?, projectsOnly: Bool = false, now: Date = Date()) throws -> Findings {
         let open = try OpenFiles()
         var result = Findings()
         // This sparse disk contains volumes and images. It must never become a cleanup candidate.
@@ -145,47 +145,49 @@ package struct JunkFinder: Sendable {
             }
         }
 
-        for temp in temporary {
-            try visit(temp, depth: 1) { url, directory in
-                !directory && Self.tempName(url) ? .temporary : nil
+        if !projectsOnly {
+            for temp in temporary {
+                try visit(temp, depth: 1) { url, directory in
+                    !directory && Self.tempName(url) ? .temporary : nil
+                }
             }
-        }
-        try visit(logs, depth: 3) { url, folder in
-            guard !folder else { return nil }
-            if ["ips", "crash", "spin", "hang", "diag"].contains(url.pathExtension.lowercased()) { return .reports }
-            let name = url.lastPathComponent.lowercased()
-            return name.range(of: #"\.log(?:\.\d+)?(?:\.gz)?$"#, options: .regularExpression) == nil ? nil : .logs
-        }
-        if downloads {
-            try visit(downloadRoot, depth: 2) { url, directory in
-                guard !directory else { return nil }
-                let ext = url.pathExtension.lowercased()
-                if ["part", "crdownload", "partial", "tmp"].contains(ext) { return .partial }
-                return ["dmg", "pkg", "iso", "zip", "7z", "tar", "gz", "xz", "bz2"].contains(ext) ? .downloads : nil
+            try visit(logs, depth: 3) { url, folder in
+                guard !folder else { return nil }
+                if ["ips", "crash", "spin", "hang", "diag"].contains(url.pathExtension.lowercased()) { return .reports }
+                let name = url.lastPathComponent.lowercased()
+                return name.range(of: #"\.log(?:\.\d+)?(?:\.gz)?$"#, options: .regularExpression) == nil ? nil : .logs
             }
-        }
-        try visit(caches, depth: 1) { url, directory in
-            let name = url.lastPathComponent.lowercased()
-            guard directory, !name.hasPrefix("com.apple."), !Inventory.knownCache(url, home: home),
-                  !["cloudkit", "google", "devharbor", "vscode-cpptools"].contains(name) else { return nil }
-            return .caches
-        }
-        // Chrome shares its vendor directory with IDE caches. Never offer the parent.
-        let chrome = caches.appending(path: "Google/Chrome")
-        if (try? trash.identity(chrome)) != nil {
-            try visit(chrome.deletingLastPathComponent(), depth: 1) { url, directory in
-                directory && url.path == chrome.path ? .caches : nil
+            if downloads {
+                try visit(downloadRoot, depth: 2) { url, directory in
+                    guard !directory else { return nil }
+                    let ext = url.pathExtension.lowercased()
+                    if ["part", "crdownload", "partial", "tmp"].contains(ext) { return .partial }
+                    return ["dmg", "pkg", "iso", "zip", "7z", "tar", "gz", "xz", "bz2"].contains(ext) ? .downloads : nil
+                }
             }
-        }
-        for cache in Inventory.packageCaches {
-            try Task.checkCancellation()
-            let url = home.appending(path: cache.path)
-            if let item = try candidate(url: url, kind: .packages, now: now, open: open, packageCache: cache),
-               case .trash(_, let id) = item.operation, seen.insert(id).inserted {
-                result.items.append(item)
+            try visit(caches, depth: 1) { url, directory in
+                let name = url.lastPathComponent.lowercased()
+                guard directory, !name.hasPrefix("com.apple."), !Inventory.knownCache(url, home: home),
+                      !["cloudkit", "google", "devharbor", "vscode-cpptools"].contains(name) else { return nil }
+                return .caches
             }
-        }
-        try visit(builds, depth: 1) { _, directory in directory ? .derived : nil }
+            // Chrome shares its vendor directory with IDE caches. Never offer the parent.
+            let chrome = caches.appending(path: "Google/Chrome")
+            if (try? trash.identity(chrome)) != nil {
+                try visit(chrome.deletingLastPathComponent(), depth: 1) { url, directory in
+                    directory && url.path == chrome.path ? .caches : nil
+                }
+            }
+            for cache in Inventory.packageCaches {
+                try Task.checkCancellation()
+                let url = home.appending(path: cache.path)
+                if let item = try candidate(url: url, kind: .packages, now: now, open: open, packageCache: cache),
+                   case .trash(_, let id) = item.operation, seen.insert(id).inserted {
+                    result.items.append(item)
+                }
+            }
+            try visit(builds, depth: 1) { _, directory in directory ? .derived : nil }
+        } else { result.dockerDiskBytes = nil }
         if let project {
             try visit(project, depth: 6) { url, directory in
                 directory && Self.isProjectOutput(url) ? .projects : nil

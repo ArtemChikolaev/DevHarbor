@@ -43,17 +43,27 @@ struct Overview: View {
                         HStack {
                             Text("Кэши и сборки").font(.title3.bold())
                             Spacer()
-                            Button("Все") { model.navigate(.caches) }.buttonStyle(.link)
+                            Button("Все") { model.navigate(.caches); model.query = ""; model.age = .all }.buttonStyle(.link)
                         }
                         if let summary = model.cacheSummary, !summary.isEmpty {
-                            Text(summary.reduce(Int64(0)) { $0 + $1.total }.size).font(.system(size: 28, weight: .bold, design: .rounded))
-                            ForEach(Array(summary.prefix(4))) { item in
-                                HStack(spacing: 10) {
-                                    Glyph(name: item.first.icon, color: item.first.risk == .cache ? .teal : .indigo)
-                                    Text(item.title).lineLimit(1)
-                                    Spacer(minLength: 5)
-                                    Text(item.total.size).foregroundStyle(.secondary).monospacedDigit()
-                                }
+                            let items = summary.flatMap(\.items)
+                            Text("Доступно ≈ " + items.total.size).font(.title2.bold())
+                            Text("Низкий риск • " + items.filter { $0.risk == .cache }.total.size +
+                                 "   Вручную • " + items.filter { $0.risk != .cache }.total.size)
+                                .font(.callout).foregroundStyle(.secondary)
+                            ForEach(Array(summary.prefix(3))) { item in
+                                Button {
+                                    model.navigate(.caches)
+                                    model.age = .all
+                                    model.query = item.title
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Glyph(name: item.first.icon, color: item.first.risk == .cache ? .teal : .indigo)
+                                        Text(item.title).lineLimit(1)
+                                        Spacer(minLength: 5)
+                                        Text(item.total.size).foregroundStyle(.secondary).monospacedDigit()
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain)
                             }
                         } else {
                             Placeholder(icon: "hammer", title: model.busy ? "Считаем размер…" : "Нет результатов",

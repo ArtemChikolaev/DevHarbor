@@ -18,6 +18,10 @@ struct DevHarbor: App {
         .defaultSize(width: 1120, height: 740)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Настройки…") { model.navigate(.settings) }.keyboardShortcut(",")
+                    .disabled(model.changing || model.confirmation)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Сканировать папку…") { model.chooseFolder() }
                     .keyboardShortcut("o")
@@ -29,18 +33,28 @@ struct DevHarbor: App {
 
 struct MainView: View {
     @Bindable var model: Model
+    @AppStorage("showScanDate") private var showScanDate = true
+    @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 216)
+            GeometryReader { geo in sidebar(height: geo.size.height) }.frame(width: 216)
             Divider()
             VStack(spacing: 18) {
                 header
+                if model.rulesError != nil && model.page != .exclusions {
+                    Button("Очистка приостановлена • Проверьте исключения") { model.navigate(.exclusions) }
+                        .foregroundStyle(.orange)
+                }
                 if let status = model.status {
                     HStack {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal)
+                        let recent = model.latest.flatMap { $0.summary == status ? $0 : nil }
+                        let warning = recent?.success == false
+                        Image(systemName: warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(warning ? Color.orange : .teal)
                         Text(status)
                         Spacer()
+                        if let recent { Button("Отчёт") { model.report = recent }.buttonStyle(.link) }
                         Button("Скрыть") { model.status = nil }.buttonStyle(.link)
                     }
                 }
@@ -56,6 +70,9 @@ struct MainView: View {
                         case .overview: Overview(model: model)
                         case .disk: DiskView(model: model)
                         case .applications: ApplicationsView(model: model)
+                        case .exclusions: ExclusionsView(model: model)
+                        case .settings: PreferencesView(model: model)
+                        case .startup, .leftovers: InspectionList(model: model)
                         case .history: HistoryView(model: model)
                         default: FindingsView(model: model)
                         }
@@ -97,6 +114,8 @@ struct MainView: View {
             guard let url = urls.first, urls.count == 1 else { return false }
             return model.dropped(url)
         }
+        .preferredColorScheme(appearance == "dark" ? .dark : (appearance == "light" ? .light : nil))
+        .sheet(item: $model.report) { ReportView(model: model, report: $0) }
         .sheet(isPresented: $model.confirmation) { Review(model: model) }
         .alert("Не удалось выполнить операцию", isPresented: Binding(
             get: { model.message != nil }, set: { if !$0 { model.message = nil } }
@@ -105,19 +124,30 @@ struct MainView: View {
         } message: { Text(String((model.message ?? "").prefix(900))) }
     }
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func sidebar(height: CGFloat) -> some View {
+        let rowHeight = min(32, max(23, floor((height - 268) / 17)))
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
-                Text("DevHarbor").font(.system(size: 19, weight: .bold, design: .rounded))
-            }.padding(.top, 37).padding(.bottom, 12).padding(.leading, 6)
-            destinations([.overview, .disk, .junk, .applications])
-            Text("РАЗРАБОТКА").sectionLabel()
-            destinations([.tools, .caches, .simulators, .android, .docker])
-            Divider().padding(.vertical, 12).padding(.horizontal, 12)
-            destinations([.history])
-            Spacer()
-            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("DevHarbor").font(.system(size: 19, weight: .bold, design: .rounded))
+                    Text("Версия \(BuildInfo.version)").font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.top, 31).padding(.bottom, 4).padding(.leading, 6)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        destinations(rowHeight, [.overview, .junk, .disk])
+                        Text("ПРИЛОЖЕНИЯ").sectionLabel()
+                        destinations(rowHeight, [.applications, .leftovers, .startup])
+                        Text("РАЗРАБОТКА").sectionLabel()
+                        destinations(rowHeight, [.projects, .xcode, .simulators, .android, .flutter, .docker, .tools, .caches])
+                        Text("УПРАВЛЕНИЕ").sectionLabel()
+                        destinations(rowHeight, [.history, .exclusions, .settings])
+                    }
+                }.onChange(of: model.page) { _, page in reader.scrollTo(page) }
+            }
+            VStack(alignment: .leading, spacing: 7) {
                 Label(model.volume.name, systemImage: "internaldrive.fill").fontWeight(.medium)
                 GeometryReader { geo in
                     Capsule().fill(.quaternary)
@@ -125,31 +155,31 @@ struct MainView: View {
                 }.frame(height: 6)
                 Text("Доступно \(model.volume.available.size)").font(.callout).foregroundStyle(.secondary)
             }
-            .padding(14).padding(.bottom, 12)
+            .padding(10).padding(.bottom, 4)
         }
         .padding(.horizontal, 12).background(.regularMaterial)
     }
 
-    private func destinations(_ pages: [Page]) -> some View {
+    private func destinations(_ height: CGFloat, _ pages: [Page]) -> some View {
         ForEach(pages) { page in
             let active = page == model.page
             Button { model.navigate(page) } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: page.symbol).frame(width: 23)
+                HStack(spacing: 7) {
+                    Image(systemName: page.symbol).frame(width: 18)
                         .foregroundStyle(active ? Color.white : .accentColor)
-                    Text(page.rawValue)
-                    Spacer()
+                    Text(page.rawValue).lineLimit(1).minimumScaleFactor(0.82)
+                    Spacer(minLength: 0)
                     if model.scanningInBackground(page) {
-                        ProgressView().controlSize(.small).help("Анализ продолжается")
+                        ProgressView().controlSize(.small).help("Анализ продолжается").accessibilityHidden(true)
                     }
                 }
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(active ? Color.white : .primary)
-                .frame(height: 35).padding(.horizontal, 10)
+                .frame(height: height).padding(.horizontal, 8)
                 .background(active ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).id(page).accessibilityLabel(page.rawValue)
         }
     }
 
@@ -160,6 +190,10 @@ struct MainView: View {
                 Text(model.page.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if showScanDate, let date = model.updated, !model.busy {
+                Text(date, style: .time).font(.caption).foregroundStyle(.secondary)
+                    .help("Последняя проверка • " + date.formatted())
+            }
             if model.stale && !model.busy {
                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
                     .help("После изменений результаты могли устареть. Нажмите «Обновить».")
@@ -167,7 +201,7 @@ struct MainView: View {
             if model.busy && !model.changing {
                 ProgressView().controlSize(.small)
                 Button("Отменить") { model.stop() }
-            } else if model.page != .disk || model.disk.root != nil {
+            } else if model.page != .settings && (model.page != .disk || model.disk.root != nil) {
                 Button { model.reload() } label: {
                     Label("Обновить", systemImage: "arrow.clockwise")
                 }.keyboardShortcut("r").controlSize(.large)
@@ -187,7 +221,7 @@ extension View {
 
     func sectionLabel() -> some View {
         font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(.secondary)
-            .padding(.leading, 13).padding(.top, 22).padding(.bottom, 6)
+            .padding(.leading, 13).padding(.top, 10).padding(.bottom, 3)
     }
 }
 

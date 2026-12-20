@@ -292,20 +292,7 @@ package struct Inventory: Sendable {
             result.notes.append(block)
         } else {
             let id = app.bundleID
-            var rules = [
-                Rule("Library/Caches/\(id)", "Кэш", id, "internaldrive.fill", includeWithApp: true),
-                Rule("Library/Caches/\(id).ShipIt", "Кэш обновлений", id, "arrow.down.circle.fill"),
-                Rule("Library/Preferences/\(id).plist", "Настройки", id, "slider.horizontal.3", .data, includeWithApp: true),
-                Rule("Library/Application Support/\(id)", "Данные приложения", id, "folder.fill", .data),
-                Rule("Library/Containers/\(id)", "Контейнер", "Может содержать документы", "shippingbox.fill", .data),
-                Rule("Library/HTTPStorages/\(id)", "HTTP-хранилище", id, "network", .data),
-                Rule("Library/HTTPStorages/\(id).binarycookies", "Файлы cookie", id, "network", .data),
-                Rule("Library/Cookies/\(id).binarycookies", "Файлы cookie", id, "network", .data),
-                Rule("Library/WebKit/\(id)", "Данные WebKit", id, "globe", .data),
-                Rule("Library/Logs/\(id)", "Журналы", id, "doc.text.fill", includeWithApp: true),
-                Rule("Library/Saved Application State/\(id).savedState", "Состояние окон", id, "macwindow", .data),
-                Rule("Library/Application Scripts/\(id)", "Сценарии", id, "terminal.fill", .data)
-            ]
+            var rules = Self.dataRules(id)
             if let package = Installation.packageID(for: app) {
                 rules.append(Rule("Library/Preferences/\(package).plist", "Настройки установщика", package,
                                   "slider.horizontal.3", .possible))
@@ -335,6 +322,75 @@ package struct Inventory: Sendable {
                                           operation: .trash(file, key), activity: .modified(size.newestModification)), at: 0)
         }
         result.items.insert(bundle, at: 0)
+        return result
+    }
+}
+
+extension Inventory {
+    private static func dataRules(_ id: String) -> [Rule] {
+        [
+            Rule("Library/Caches/\(id)", "Кэш", id, "internaldrive.fill", includeWithApp: true),
+            Rule("Library/Caches/\(id).ShipIt", "Кэш обновлений", id, "arrow.down.circle.fill"),
+            Rule("Library/Preferences/\(id).plist", "Настройки", id, "slider.horizontal.3", .data, includeWithApp: true),
+            Rule("Library/Application Support/\(id)", "Данные приложения", id, "folder.fill", .data),
+            Rule("Library/Containers/\(id)", "Контейнер", "Может содержать документы", "shippingbox.fill", .data),
+            Rule("Library/HTTPStorages/\(id)", "HTTP-хранилище", id, "network", .data),
+            Rule("Library/HTTPStorages/\(id).binarycookies", "Файлы cookie", id, "network", .data),
+            Rule("Library/Cookies/\(id).binarycookies", "Файлы cookie", id, "network", .data),
+            Rule("Library/WebKit/\(id)", "Данные WebKit", id, "globe", .data),
+            Rule("Library/Logs/\(id)", "Журналы", id, "doc.text.fill", includeWithApp: true),
+            Rule("Library/Saved Application State/\(id).savedState", "Состояние окон", id, "macwindow", .data),
+            Rule("Library/Application Scripts/\(id)", "Сценарии", id, "terminal.fill", .data)
+        ]
+    }
+
+    package func leftovers(_ history: [Receipt]) throws -> Findings {
+        let ids = Set(history.filter { !$0.restored && $0.original?.pathExtension == "app" }.compactMap(\.bundleID))
+        var result = Findings()
+        result.notes = ["Проверяются удаления с версии 1.1.0. Совпадение ID не подтверждает, что данные больше не нужны."]
+        guard !ids.isEmpty else { return result }
+        let installed = try scanApplications()
+        guard !installed.incomplete else {
+            result.notes.append("Проверены не все папки приложений. Поиск приостановлен.")
+            return result
+        }
+        let known = Set(installed.apps.map { $0.bundleID.lowercased() })
+        var seen = Set<String>()
+        for id in ids.sorted() {
+            try Task.checkCancellation()
+            guard id.range(of: #"^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$"#, options: .regularExpression) != nil,
+                  !id.lowercased().hasPrefix("com.apple."), !known.contains(id.lowercased()),
+                  seen.insert(id.lowercased()).inserted,
+                  !registeredApps(id).contains(where: {
+                      !$0.pathComponents.contains(".Trash") && !$0.pathComponents.contains(".Trashes") &&
+                      FileManager.default.fileExists(atPath: $0.path)
+                  }) else { continue }
+            let matches = try collect(Self.dataRules(id))
+            result.items += matches.items
+            result.notes += matches.notes
+        }
+        return result
+    }
+
+    package func startupItems() throws -> Findings {
+        var result = Findings()
+        for folder in [home.appending(path: "Library/LaunchAgents"), URL(filePath: "/Library/LaunchAgents"),
+                       URL(filePath: "/Library/LaunchDaemons")] {
+            try Task.checkCancellation()
+            guard FileManager.default.fileExists(atPath: folder.path) else { continue }
+            guard (try? trash.identity(folder)) != nil,
+                  let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            else { result.notes.append("Нет доступа • " + folder.path); continue }
+            for url in files.sorted(by: { $0.path < $1.path }) where url.pathExtension == "plist" {
+                try Task.checkCancellation()
+                var info = stat()
+                guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                      let key = try? trash.identity(url) else { continue }
+                result.items.append(Candidate(title: url.lastPathComponent, subtitle: folder.path, icon: "gearshape",
+                                              bytes: info.st_size, risk: .service, operation: .trash(url, key),
+                                              activity: .modified(info.st_mtimespec.tv_sec), blockedReason: "Только просмотр"))
+            }
+        }
         return result
     }
 }

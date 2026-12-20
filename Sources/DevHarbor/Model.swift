@@ -4,19 +4,36 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case junk = "Найти мусор"
+    case junk = "Умная очистка"
     case disk = "Анализ диска"
-    case tools = "Инструменты"
+    case tools = "Кэши инструментов"
+    case projects = "Проекты"
+    case flutter = "Flutter и Dart"
+    case xcode = "Xcode"
+    case leftovers = "Остатки приложений"
+    case startup = "Автозапуск"
+    case exclusions = "Исключения"
+    case settings = "Настройки"
     case caches = "Кэши и сборки"
     case simulators = "Симуляторы"
     case android = "Android"
     case docker = "Docker"
-    case applications = "Приложения"
+    case applications = "Установленные"
     case history = "История"
 
     var id: String { rawValue }
+    var isTool: Bool { self == .tools || self == .flutter }
+    var isCache: Bool { self == .caches || self == .xcode }
+    var readOnly: Bool { self == .startup || self == .leftovers }
     var symbol: String {
         switch self {
+        case .projects: "folder.fill"
+        case .flutter: "chevron.left.forwardslash.chevron.right"
+        case .xcode: "hammer"
+        case .leftovers: "tray.full"
+        case .startup: "power"
+        case .exclusions: "shield.fill"
+        case .settings: "gearshape.fill"
         case .overview: "square.grid.2x2.fill"
         case .junk: "sparkles"
         case .disk: "chart.pie.fill"
@@ -32,6 +49,13 @@ enum Page: String, CaseIterable, Identifiable {
 
     var caption: String {
         switch self {
+        case .projects: "Сборки и зависимости старше 30 дней в выбранной папке"
+        case .flutter: "Артефакты Flutter и FVM, индексы Dart, пакеты Pub"
+        case .xcode: "Сборки, архивы, символы устройств и кэши Xcode"
+        case .leftovers: "Совпадения по ID удалённых приложений • только просмотр"
+        case .startup: "Файлы LaunchAgents и LaunchDaemons • наличие файла не означает запуск"
+        case .exclusions: "Защищённые объекты видны в результатах, но недоступны для очистки"
+        case .settings: "Параметры DevHarbor и сведения о приложении"
         case .overview: "Хранилище Mac и инструменты очистки"
         case .junk: "Кэши, журналы, временные файлы и следы сборок"
         case .disk: "Изучите содержимое диска или отдельной папки"
@@ -65,7 +89,7 @@ final class Model {
     var page: Page = .overview
     private let sessions = Dictionary(uniqueKeysWithValues: Page.allCases.map { ($0, SearchSession()) })
     private func session(for page: Page) -> SearchSession {
-        sessions[page == .overview ? .caches : page]!
+        sessions[page == .overview || page == .xcode ? .caches : (page == .flutter ? .tools : page)]!
     }
     private var session: SearchSession { session(for: page) }
     var findings: Findings {
@@ -73,19 +97,20 @@ final class Model {
         set { session.findings = newValue }
     }
     var age: AgeFilter {
-        get { session.age }
-        set { session.age = newValue; filtersChanged() }
+        get { sessions[page]!.age }
+        set { sessions[page]!.age = newValue; filtersChanged() }
     }
     var query: String {
-        get { session.query }
-        set { session.query = newValue; filtersChanged() }
+        get { sessions[page]!.query }
+        set { sessions[page]!.query = newValue; filtersChanged() }
     }
     var includeDownloads = false
     var projectFolder: URL?
     private var scannedDownloads = false
+    private var projectsRoot: URL?
     private var scannedProject: URL?
     var scopeChanged: Bool {
-        page == .junk && (includeDownloads != scannedDownloads || projectFolder != scannedProject)
+        page == .projects && projectFolder != projectsRoot || page == .junk && (includeDownloads != scannedDownloads || projectFolder != scannedProject)
     }
     private var recentHidden = false
     var hideRecent: Bool {
@@ -120,11 +145,26 @@ final class Model {
         }
     }
 
+    func invalidateRulesCache() {
+        for search in sessions.values { search.filteredByRules = nil }
+    }
+
     var visibleResources: [Candidate] {
-        guard page != .applications else { return findings.items }
-        if query.isEmpty && !missingOnly && !hideRecent && age == .all { return findings.items }
+        let raw = findings.items
+        var items: [Candidate]
+        if rules.isEmpty && rulesError == nil { items = raw }
+        else if let cached = session.filteredByRules { items = cached }
+        else {
+            items = protectedItems(raw, app: current)
+            session.filteredByRules = items
+        }
+        if page.readOnly { return items.map { var item = $0; item.blockedReason = "Только просмотр"; return item } }
+        if page == .flutter { items = items.filter { $0.cacheGroup == "Flutter и Dart" || $0.title == "Dart Analysis Server" } }
+        if page == .xcode { items = items.filter { $0.id.contains("/Developer/Xcode/") || $0.id.hasSuffix("/com.apple.dt.Xcode") || $0.id.hasSuffix("/Logs/CoreSimulator") } }
+        guard page != .applications else { return items }
+        if query.isEmpty && !missingOnly && !hideRecent && age == .all { return items }
         let now = Date()
-        return findings.items.filter { item in
+        return items.filter { item in
             (!hideRecent || (item.activity?.days(at: now) ?? 0) >= 7) &&
             age.matches(item.activity, now: now) && (!missingOnly || item.missingRuntime) &&
             (query.isEmpty || [item.title, item.subtitle, item.id, item.cacheGroup ?? ""].contains { $0.localizedCaseInsensitiveContains(query) })
@@ -145,7 +185,7 @@ final class Model {
     }
 
     func setSafeTools(_ enabled: Bool, group: String? = nil) {
-        guard page == .tools, !changing else { return }
+        guard page.isTool, !changing else { return }
         let ids = visibleResources.filter {
             $0.blockedReason == nil && $0.risk == .cache && (group == nil || $0.cacheGroup == group)
         }.map(\.id)
@@ -176,6 +216,9 @@ final class Model {
         case .simulators: return "Удаление симуляторов Apple"
         case .android: return "Удаление компонентов Android"
         case .docker: return "Удаление образов Docker"
+        case .projects: return "Очистка сборок проектов"
+        case .flutter: return "Очистка Flutter и Dart"
+        case .xcode: return "Очистка Xcode"
         case .tools: return "Очистка инструментов разработки"
         case .caches: return "Очистка кэшей и сборок"
         case .junk:
@@ -187,7 +230,17 @@ final class Model {
     }
 
     var selected = Set<String>()
-    var history: [Receipt] = []
+    var history: [Receipt] = [] { didSet { operations = HistoryOperation.group(history) } }
+    var operations: [HistoryOperation] = []
+    var reports: [CleanupReport] = []
+    var reportsError: String?
+    var report: CleanupReport?
+    var latest: CleanupReport?
+    var focusBatch: UUID?
+    var rules: [Exclusion] = []
+    var rulesError: String?
+    var policy = ExclusionPolicy([])
+    var updated: Date? { page == .disk ? nil : session.updated }
     var restoreStates: [UUID: Receipt.RestoreState] = [:]
     let disk = DiskSession()
     func scanning(_ tab: Page) -> Bool { tab == .disk ? disk.busy : session(for: tab).busy }
@@ -208,7 +261,7 @@ final class Model {
     var status: String?
     private let inventory: Inventory
     private let resources = Resources()
-    private let journal: Journal
+    let journal: Journal
 
     var chosen: [Candidate] { visibleResources.filter { $0.blockedReason == nil && selected.contains($0.id) } }
     var filteredApps: [Application] {
@@ -220,6 +273,7 @@ final class Model {
          journal: Journal = Journal()) {
         self.inventory = inventory
         self.journal = journal
+        readRules()
     }
 
     func stop() {
@@ -237,7 +291,8 @@ final class Model {
     }
 
     func loadIfNeeded() {
-        if page != .disk && !session.started { reload() }
+        let needsRefresh = (page == .history || page == .leftovers) && session.stale
+        if page != .disk && (!session.started || needsRefresh) { reload() }
     }
 
     func reload() {
@@ -248,13 +303,25 @@ final class Model {
         target.stale = false
         findings = Findings()
         switch page {
-        case .tools:
+        case .exclusions: readRules()
+        case .settings: break
+        case .startup:
+            target.start({ [inventory] in try inventory.startupItems() }) { target.publish($0) }
+        case .leftovers:
+            target.start({ [inventory, journal] in try inventory.leftovers(journal.loadForRestore()) }) { target.publish($0) }
+        case .projects:
+            projectsRoot = projectFolder
+            target.start({ [projectFolder] in
+                guard let projectFolder else { return Findings() }
+                return try JunkFinder().find(downloads: false, project: projectFolder, projectsOnly: true)
+            }) { target.publish($0) }
+        case .tools, .flutter:
             target.start({ [inventory] in try inventory.tools() }) { target.publish($0) }
-        case .overview, .caches:
+        case .overview, .caches, .xcode:
             cacheSummary = nil
             target.start({ [inventory] in try inventory.caches() }) { result in
                 target.publish(result)
-                self.cacheSummary = CacheSection.sections(target.findings.items)
+                self.updateSummary()
             }
         case .junk:
             scannedDownloads = includeDownloads
@@ -290,12 +357,20 @@ final class Model {
                     try Task.checkCancellation()
                     states[record.id] = record.restoreState
                 }
-                return (records, states)
-            }) { records, states in
+                do { return (records, states, try journal.reports(history: records), nil as String?) }
+                catch { return (records, states, [], error.localizedDescription) }
+            }) { records, states, reports, error in
+                self.reports = reports
+                self.reportsError = error
                 self.history = records
                 self.restoreStates = states
             }
         }
+    }
+
+    func updateSummary() {
+        let items = protectedItems(session(for: .caches).findings.items)
+        cacheSummary = CacheSection.sections(items.filter { $0.blockedReason == nil })
     }
 
     func analyze(_ url: URL, newRoot: Bool = false) {
@@ -311,6 +386,7 @@ final class Model {
         panel.prompt = "Добавить папку проектов"
         if panel.runModal() == .OK, let url = panel.url {
             projectFolder = url
+            if page == .projects { reload() }
             selected = []
         }
     }
@@ -382,7 +458,7 @@ final class Model {
 
     func perform() {
         let items = chosen
-        guard !changing, !busy, !scopeChanged, !items.isEmpty else { return }
+        guard !changing, !page.readOnly, rulesError == nil, !busy, !scopeChanged, !items.isEmpty else { return }
         let app = current
         let title = batchTitle
         completed = 0
@@ -393,30 +469,68 @@ final class Model {
             guard let self else { return false }
             return await self.updateProgress(index)
         }
-        session.start({ [inventory, journal] in
-            do { try journal.prepare() }
-            catch { return Outcome(failure: "История недоступна. Операция отменена. \(error.localizedDescription)") }
-            var result = await Cleanup(inventory: inventory).perform(items, app: app, batchTitle: title, shouldProceed: proceed,
-                                                                   record: journal.record, systemMove: WorkspaceTrash.move) {
+        let savedRules = rules
+        session.start(scan: false, { [inventory, journal] in
+            var report = CleanupReport(items, title: title)
+            let free = Volume.startup().free
+            do {
+                try journal.prepare()
+                guard try journal.exclusions() == savedRules else {
+                    throw HarborError("Изменились исключения. Проверьте выбор.")
+                }
+                try journal.saveReport(report)
+            } catch {
+                let outcome = Outcome(failure: "Операция отменена. \(error.localizedDescription)")
+                report.finish(outcome)
+                return (outcome, report)
+            }
+            var result = await Cleanup(inventory: inventory).perform(items, app: app, batchID: report.id,
+                exclusions: ExclusionPolicy(savedRules), batchTitle: title, shouldProceed: proceed,
+                record: journal.record, systemMove: WorkspaceTrash.move) {
                 !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty
             }
             if !result.receipts.isEmpty {
-                do { try journal.save(journal.load()) }
+                do { try journal.consolidate(result.receipts) }
                 catch { result.failures.append("Ошибка сохранения истории. \(error.localizedDescription)") }
             }
-            return result
-        }) { outcome in
+            report.freeDelta = Volume.startup().free - free
+            report.finish(result)
+            do { try journal.saveReport(report) }
+            catch { report.issues.append("Отчёт не сохранён. \(error.localizedDescription)") }
+            return (result, report)
+        }) { outcome, report in
             self.changing = false
             self.batchCount = 0
-            if !outcome.receipts.isEmpty {
+            self.readRules()
+            if !outcome.receipts.isEmpty || report.rows.contains(where: { $0.state == .unknown }) {
                 self.recordChanges(outcome)
+            } else {
+                let log = self.session(for: .history)
+                if log.busy { log.stop() }
+                log.stale = true
             }
-            let summary = "Обработано объектов: \(outcome.receipts.count) из \(items.count)"
-            if !outcome.failures.isEmpty {
-                self.message = ([summary] + outcome.failures + [self.message].compactMap { $0 }).joined(separator: "\n")
-            }
-            self.status = self.stopRequested ? "Остановлено • " + summary : (outcome.receipts.isEmpty ? nil : summary)
+            self.reports.insert(report, at: 0)
+            self.latest = report
+            self.status = report.summary
+            if !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
             self.selected = []
+        }
+    }
+
+    func openHistory(_ report: CleanupReport) {
+        focusBatch = report.id
+        session(for: .history).age = .all
+        session(for: .history).query = ""
+        if page != .history { navigate(.history) }
+        if !busy { reload() }
+    }
+
+    func restoreFiles(_ plan: FileRestore, selection: Set<UUID>) {
+        guard !changing, !selection.isEmpty else { return }
+        changing = true
+        status = nil
+        runRestore(title: "объектов \(selection.count)") { [journal] in
+            try plan.perform(selection, journal: journal)
         }
     }
 
@@ -434,7 +548,7 @@ final class Model {
         for search in sessions.values {
             search.remove(removed)
         }
-        if cacheSummary != nil { cacheSummary = CacheSection.sections(session(for: .caches).findings.items) }
+        if cacheSummary != nil { updateSummary() }
         apps.removeAll { removed.contains($0.id) }
         if let inspected, removed.contains(inspected.id) { self.inspected = nil }
         for app in Array(related.keys) {
@@ -444,6 +558,7 @@ final class Model {
         // A history read started before the operation could overwrite new receipts.
         let log = session(for: .history)
         if log.busy { log.stop() }
+        log.stale = true
         history.insert(contentsOf: outcome.receipts, at: 0)
         restoreStates.merge(outcome.restoreStates) { _, latest in latest }
     }
@@ -457,14 +572,18 @@ final class Model {
         guard !changing, !plan.pending.isEmpty else { return }
         changing = true
         status = nil
-        session.start({ [journal] in
-            do { try plan.perform(journal: journal); return "" }
+        runRestore(title: plan.bundle.lastPathComponent) { [journal] in try plan.perform(journal: journal) }
+    }
+
+    func runRestore(title: String, action: @Sendable @escaping () throws -> Void) {
+        session.start(scan: false, {
+            do { try action(); return "" }
             catch { return error.localizedDescription }
         }) { problem in
             self.changing = false
             self.markSnapshotsStale()
             if problem.isEmpty {
-                self.status = "Восстановлено • " + plan.bundle.lastPathComponent
+                self.status = "Восстановлено • " + title
             } else {
                 self.message = problem + "\nПроверьте состояние каждого объекта в истории."
             }
@@ -475,7 +594,7 @@ final class Model {
     func restore(_ receipt: Receipt) {
         guard !changing else { return }
         changing = true
-        session.start({ [journal] in
+        session.start(scan: false, { [journal] in
             var moved = false
             do {
                 var history = try journal.load()
@@ -503,13 +622,23 @@ final class Model {
     func eraseHistory() {
         guard !changing else { return }
         changing = true
-        session.start({ [journal] in
-            do { try journal.save([]); return "" }
+        session.start(scan: false, { [journal] in
+            do { try journal.clear(); return "" }
             catch { return error.localizedDescription }
         }) { error in
             self.changing = false
-            if error.isEmpty { self.history = [] }
-            else { self.message = error }
+            if error.isEmpty {
+                self.history = []
+                self.reports = []
+                self.latest = nil
+                self.reportsError = nil
+                self.restoreStates = [:]
+                self.session(for: .leftovers).stale = true
+                self.status = nil
+            } else {
+                self.message = error
+                self.reload()
+            }
         }
     }
 }

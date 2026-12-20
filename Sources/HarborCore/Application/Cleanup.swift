@@ -4,6 +4,9 @@ package struct Outcome: Sendable {
     package var restoreStates: [UUID: Receipt.RestoreState] = [:]
     package var completedIDs = Set<String>()
     package var receipts: [Receipt] = []
+    var errors: [String: String] = [:]
+    var uncertain = Set<String>()
+    var stopped = false
     package var failures: [String] = []
 
     package init(failure: String? = nil) {
@@ -24,17 +27,32 @@ package struct Cleanup: Sendable {
     }
 
     package func perform(_ items: [Candidate], app: Application? = nil,
+                         batchID: UUID = UUID(),
+                         exclusions: ExclusionPolicy = ExclusionPolicy([]),
                          batchTitle: String = "Перенос в Корзину",
                          shouldProceed: @Sendable (Int) async -> Bool = { _ in true },
                          record: (@Sendable (Receipt) throws -> Void)? = nil,
                          systemMove: (@Sendable (URL, Identity) async throws -> URL)? = nil,
                          isRunning: @Sendable (Application) -> Bool = { _ in false }) async -> Outcome {
+        let ids = Set(items.map(\.id))
+        guard ids.count == items.count, !items.contains(where: { item in
+            guard let url = item.url else { return false }
+            var part = url.path[...]
+            while let slash = part.lastIndex(of: "/") {
+                part = part[..<slash]
+                if ids.contains(part.isEmpty ? "/" : String(part)) { return true }
+            }
+            return false
+        }) else { return Outcome(failure: "В списке есть повторяющиеся или вложенные пути.") }
+        guard !items.contains(where: { exclusions.excludes($0, app: app) }) else {
+            return Outcome(failure: "В списке есть исключённые объекты. Обновите результаты.")
+        }
         if let app, let failure = preflight(items, app: app) { return Outcome(failure: failure) }
-        let batchID = UUID()
         var outcome = Outcome()
         var openFiles: OpenFiles?
         for (index, item) in items.enumerated() {
-            if !(await shouldProceed(index)) { break }
+            if !(await shouldProceed(index)) { outcome.stopped = true; break }
+            var attempted = false
             do {
                 if let reason = item.blockedReason { throw HarborError(reason) }
                 if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
@@ -60,6 +78,7 @@ package struct Cleanup: Sendable {
                             try inventory.checkContents(item, at: url, open: openFiles)
                         }
                     }
+                    attempted = true
                     if let systemMove, item.id == app?.id || item.risk == .service {
                         destination = try await systemMove(url, key)
                     } else {
@@ -67,13 +86,14 @@ package struct Cleanup: Sendable {
                     }
                     identity = key
                 } else {
+                    attempted = true
                     try resources.delete(item)
                     destination = nil
                     identity = nil
                 }
                 let receipt = Receipt(id: UUID(), date: Date(), title: item.title, bytes: item.bytes,
                                       original: item.url, trashed: destination, identity: identity,
-                                      batchID: batchID, batchTitle: batchTitle)
+                                      batchID: batchID, bundleID: item.id == app?.id ? app?.bundleID : nil, batchTitle: batchTitle)
                 outcome.completedIDs.insert(item.id)
                 outcome.receipts.append(receipt)
                 if destination != nil { outcome.restoreStates[receipt.id] = receipt.restoreState }
@@ -83,6 +103,8 @@ package struct Cleanup: Sendable {
                     break
                 }
             } catch {
+                outcome.errors[item.id] = error.localizedDescription
+                if attempted { outcome.uncertain.insert(item.id) }
                 outcome.failures.append("\(item.title) • \(error.localizedDescription)")
                 // Keep support files intact if moving the application itself failed.
                 if app != nil { break }

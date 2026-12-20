@@ -117,7 +117,7 @@ struct AndroidSDK {
         else { reason = scan.cleanupBlock }
         return Candidate(title: title, subtitle: users.isEmpty ? package.id : "AVD • " + users.joined(separator: ", "),
                          icon: package.image ? "opticaldisc" : "shippingbox", bytes: scan.bytes, risk: .permanent,
-                         operation: .sdk(package.id), activity: .modified(scan.newestModification),
+                         operation: .sdk(package.id), managedPaths: [url], activity: .modified(scan.newestModification),
                          cacheGroup: package.group, deviceFiles: [key, manifest], blockedReason: reason,
                          sdkVersion: package.version)
     }

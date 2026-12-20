@@ -122,6 +122,7 @@ package struct Candidate: Identifiable, Sendable {
     package let risk: Risk
     package let operation: Operation
     package var junk: JunkKind? = nil
+    var managedPaths: [URL] = []
     var webCacheRoot: URL? = nil
     package var safeForJunkSelection: Bool {
         guard blockedReason == nil, activity != nil else { return false }
@@ -172,6 +173,7 @@ package struct Receipt: Codable, Identifiable, Equatable, Sendable {
     package let trashed: URL?
     let identity: Identity?
     package var batchID: UUID? = nil
+    package var bundleID: String? = nil
     package var batchTitle: String? = nil
     package var restored = false
 }

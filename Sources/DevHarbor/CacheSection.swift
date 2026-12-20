@@ -6,7 +6,7 @@ struct CacheSection: Identifiable {
     let items: [Candidate]
     var first: Candidate { items[0] }
     var title: String { first.cacheGroup ?? first.title }
-    var total: Int64 { items.total }
+    let total: Int64
     var available: Set<String> { Set(items.filter { $0.blockedReason == nil }.map(\.id)) }
 
     var lowRisk: Set<String> { Set(items.filter { $0.blockedReason == nil && $0.risk == .cache }.map(\.id)) }
@@ -18,7 +18,7 @@ struct CacheSection: Identifiable {
 
     static func sections(_ items: [Candidate]) -> [Self] {
         Dictionary(grouping: items) { $0.cacheGroup ?? $0.id }
-            .map { Self(id: $0.key, items: $0.value) }
+            .map { Self(id: $0.key, items: $0.value, total: $0.value.total) }
             .sorted { lhs, rhs in
                 let a = lhs.total, b = rhs.total
                 return a == b ? lhs.id < rhs.id : a > b

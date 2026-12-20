@@ -78,6 +78,7 @@ package extension Receipt {
 
 package struct Journal: Sendable {
     private let file: URL
+    package var directory: URL { file.deletingLastPathComponent() }
     private let pending: URL
 
     package init(directory: URL = URL.applicationSupportDirectory.appending(path: "DevHarbor")) {
@@ -119,8 +120,19 @@ package struct Journal: Sendable {
         try JSONEncoder().encode(receipt).write(to: path, options: .atomic)
     }
 
+    /// Called after prepare(). Include a completed move even if writing its pending receipt failed.
+    package func consolidate(_ completed: [Receipt]) throws {
+        let saved = try load()
+        let existing = Set(saved.map(\.id))
+        try write(completed.filter { !existing.contains($0.id) } + saved)
+    }
+
     package func save(_ history: [Receipt]) throws {
         try prepare()
+        try write(history)
+    }
+
+    private func write(_ history: [Receipt]) throws {
         let files = try pendingFiles()
         let ids = Set(history.map(\.id.uuidString))
         try JSONEncoder().encode(history).write(to: file, options: .atomic)

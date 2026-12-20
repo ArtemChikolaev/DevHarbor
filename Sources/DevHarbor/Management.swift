@@ -44,6 +44,10 @@ struct ApplicationsView: View {
                                 .foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
                         }
                         Spacer()
+                        Button { model.changeRule(.app(app, components: model.findings.items)) } label: {
+                            Image(systemName: "shield")
+                        }.buttonStyle(.borderless).accessibilityLabel("Исключить приложение и данные")
+                            .help("Исключить приложение и найденные данные").disabled(model.busy || model.findings.items.isEmpty)
                         Reveal(url: app.url)
                     }
                     FindingsView(model: model)
@@ -69,6 +73,22 @@ struct FindingsView: View {
         let picked = items.filter { $0.blockedReason == nil && model.selected.contains($0.id) }
         let total = picked.total
         VStack(spacing: 14) {
+            if model.page == .projects {
+                HStack {
+                    Text(model.projectFolder?.shortPath ?? "Выберите папку с проектами").lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if let root = model.projectFolder {
+                        Button("Исключить папку") { model.changeRule(.file(root)) }
+                    }
+                    Button("Выбрать папку…") { model.chooseProjects() }
+                }
+            }
+            if model.page == .xcode {
+                HStack {
+                    Button("Симуляторы") { model.navigate(.simulators) }
+                    Spacer()
+                }
+            }
             if model.page == .junk {
                 HStack {
                     Toggle("Включить Загрузки", isOn: $model.includeDownloads)
@@ -143,16 +163,16 @@ struct FindingsView: View {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
                             if items.total > 0 { Text("•  \(items.total.size)").foregroundStyle(.secondary) }
-                            if model.page == .junk || model.page == .tools, items.contains(where: { $0.blockedReason != nil }) {
+                            if model.page == .junk || model.page.isTool, items.contains(where: { $0.blockedReason != nil }) {
                                 Text("Доступно \(items.filter { $0.blockedReason == nil }.total.size)")
                                     .foregroundStyle(.secondary)
                                     .help("Закройте приложения и обновите список, чтобы проверить занятые файлы.")
                             }
                             Spacer()
-                            if model.page == .junk || model.page == .tools {
+                            if model.page == .junk || model.page.isTool {
                                 safeToggle(items)
                             }
-                            if model.page == .caches {
+                            if model.page.isCache {
                                 Button("Кэши от 30 дней") {
                                     model.selectVisible { $0.risk == .cache && ($0.activity?.days(at: Date()) ?? 0) >= 30 }
                                 }.help("Только видимые кэши без открытых файлов и изменений за последние 30 дней")
@@ -178,12 +198,23 @@ struct FindingsView: View {
                             switch entry {
                             case .junk(let kind, let members):
                                 category(kind, members)
+                                    .contextMenu { Button("Исключить категорию") { model.changeRule(.category(kind.rawValue)) } }
                             case .tool(let group):
                                 toolHeader(group)
+                                    .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
                             case .cache(let group):
                                 CacheHeader(model: model, group: group, expanded: $cacheGroups)
+                                    .contextMenu { Button("Исключить группу") { model.changeRule(.category(group.id)) } }
                             case .item(let item, let nested):
                                 row(item).padding(.leading, nested ? 20 : 0)
+                                    .contextMenu {
+                                        Button("Всегда исключать") { model.changeRule(.item(item)) }
+                                        if item.junk == .projects, let root = item.url?.deletingLastPathComponent() {
+                                            Button("Исключить проект «\(root.lastPathComponent)»") {
+                                                model.changeRule(.file(root))
+                                            }
+                                        }
+                                    }
                             }
                         }
                         .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
@@ -214,13 +245,13 @@ struct FindingsView: View {
     }
 
     private func safeToggle(_ items: [Candidate], group: JunkKind? = nil, tool: String? = nil) -> some View {
-        let eligible = items.filter { model.page == .tools ? $0.risk == .cache && $0.blockedReason == nil : $0.safeForJunkSelection }
+        let eligible = items.filter { model.page.isTool ? $0.risk == .cache && $0.blockedReason == nil : $0.safeForJunkSelection }
         let count = eligible.filter { model.selected.contains($0.id) }.count
-        let title = (tool ?? group?.rawValue).map { "Выбрать безопасные • " + $0 } ?? "Выбрать безопасные"
+        let title = (tool ?? group?.rawValue).map { "Выбрать с низким риском • " + $0 } ?? "Выбрать с низким риском"
         // Two aggregate bindings give macOS a native mixed checkbox without a write per file.
         let flags = [count > 0, count > 0 && count == eligible.count].map { flag in
             Binding(get: { flag }, set: {
-                if model.page == .tools { model.setSafeTools($0, group: tool) }
+                if model.page.isTool { model.setSafeTools($0, group: tool) }
                 else { model.setSafeJunk($0, group: group) }
             })
         }
@@ -238,7 +269,7 @@ struct FindingsView: View {
     private func toolHeader(_ group: CacheSection) -> some View {
         let folded = foldedTools.contains(group.id)
         return HStack(spacing: 10) {
-            if model.page == .tools { safeToggle(group.items, tool: group.id) }
+            if model.page.isTool { safeToggle(group.items, tool: group.id) }
             Button {
                 if !foldedTools.insert(group.id).inserted { foldedTools.remove(group.id) }
             } label: {
@@ -316,14 +347,14 @@ struct FindingsView: View {
     private func row(_ item: Candidate) -> some View {
         let color: Color = switch item.risk {
         case .cache, .disposable: .teal
-        case .data: model.page == .caches ? .orange : .indigo
+        case .data: model.page.isCache ? .orange : .indigo
         case .possible, .review, .service: .orange
         case .permanent: .orange
         }
         let disabled = item.blockedReason != nil ||
             (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
-        let canInspect = item.url != nil && model.page == .applications
-        let cachePage = model.page == .caches || model.page == .tools
+        let canInspect = item.url != nil
+        let cachePage = model.page.isCache || model.page.isTool
         let riskLabel = cachePage ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue
         let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : riskLabel)
         return HStack(spacing: 9) {
@@ -337,7 +368,7 @@ struct FindingsView: View {
                 HStack(spacing: 10) {
                     Glyph(name: item.icon, color: color)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(item.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text(item.title).fontWeight(.medium).lineLimit(model.page == .applications ? 2 : 1).truncationMode(.middle)
                         if model.page == .android {
                             Text(item.subtitle).font(.callout).foregroundStyle(.secondary)
                                 .lineLimit(2).truncationMode(.middle)
@@ -345,23 +376,27 @@ struct FindingsView: View {
                                 Text("Данные \(data.size) • Снимки \((item.snapshotBytes ?? 0).size)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                        } else if model.page == .tools {
+                        } else if model.page.isTool {
                             Text(item.subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Text(item.url?.shortPath ?? item.id).font(.caption).lineLimit(1)
                                 .truncationMode(.middle).foregroundStyle(.secondary)
                         } else if item.cacheGroup == nil {
-                            Text(item.subtitle).font(.callout).lineLimit(model.page == .caches || model.page == .applications ? 2 : 1)
+                            Text(item.subtitle).font(.callout).lineLimit(model.page.isCache || model.page == .applications ? 2 : 1)
                                 .truncationMode(.middle).foregroundStyle(.secondary)
                         }
-                        if model.page != .applications {
+                        if model.page == .applications {
+                            Text(badge).font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
+                        } else {
                             Text(item.activity.activityLabel).font(.caption)
                                 .foregroundStyle(AgeFilter.old.matches(item.activity) ? Color.orange : .secondary)
                         }
                     }
                     Spacer(minLength: 2)
-                    Text(badge).font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
-                        .padding(.horizontal, 7).padding(.vertical, 4)
-                        .background(color.opacity(0.10), in: Capsule())
+                    if model.page != .applications {
+                        Text(badge).font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
+                            .padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(color.opacity(0.10), in: Capsule())
+                    }
                     if let bytes = item.bytes { Text(bytes.size).monospacedDigit().frame(minWidth: 75, alignment: .trailing) }
                     if canInspect {
                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.accentColor)
@@ -369,9 +404,18 @@ struct FindingsView: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(disabled && !canInspect)
                 .accessibilityLabel(canInspect ? "Содержимое • " + item.title : item.title)
+                .accessibilityValue(badge)
                 .help([canInspect ? "Посмотреть содержимое" : item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
             if let url = item.url { Reveal(url: url) }
-        }.padding(.vertical, model.page == .applications ? 14 : 11)
+            Button {
+                if item.blockedReason == "Исключено" { model.navigate(.exclusions) }
+                else { model.changeRule(.item(item)) }
+            } label: {
+                Image(systemName: item.blockedReason == "Исключено" ? "shield.fill" : "shield")
+            }.buttonStyle(.borderless)
+                .accessibilityLabel("Исключения • " + item.title)
+                .help(item.blockedReason == "Исключено" ? "Открыть исключения" : "Всегда исключать этот объект")
+        }.padding(.vertical, model.page == .applications ? 9 : 11)
     }
 }
 
@@ -386,6 +430,10 @@ struct Review: View {
         VStack(alignment: .leading, spacing: 18) {
             Text(permanent ? "Удалить безвозвратно?" : "Переместить в Корзину?")
                 .font(.title.bold())
+            Text("Объектов • \(picked.count)    Оценка • \(picked.total.size)").font(.headline)
+            if picked.contains(where: { $0.junk == .packages || $0.junk == .projects }) {
+                Text("Для сборки может понадобиться повторная загрузка зависимостей.").foregroundStyle(.orange)
+            }
             Text(permanent
                  ? "Штатная команда удалит выбранные ресурсы вместе с их данными. Отменить это действие нельзя."
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
@@ -424,7 +472,8 @@ struct Review: View {
                 }.padding(.vertical, 6)
             }.listStyle(.plain).scrollContentBackground(.hidden).frame(width: 518, height: 205).panel()
             HStack {
-                Text("Выбрано: \(picked.count)" + (picked.total > 0 ? " • " + picked.total.size : "")).foregroundStyle(.secondary)
+                Text("Общие блоки могут учитываться несколько раз.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(permanent ? "Удалить навсегда" : "В Корзину", role: .destructive) {

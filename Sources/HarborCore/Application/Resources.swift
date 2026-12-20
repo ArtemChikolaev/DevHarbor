@@ -37,7 +37,7 @@ package struct Resources: Sendable {
                     ?? Self.modified(folder).map { Activity($0, source: .bootUnknown) }
                 return Candidate(title: device.name, subtitle: system + state,
                                  icon: "iphone", bytes: device.dataPathSize,
-                                 risk: .permanent, operation: .simulator(device.udid),
+                                 risk: .permanent, operation: .simulator(device.udid), managedPaths: [folder.deletingLastPathComponent()],
                                  activity: activity, missingRuntime: missing,
                                  blockedReason: device.isAvailable == false && !missing ? "Нет доступа" : nil)
             }
@@ -111,7 +111,7 @@ package struct Resources: Sendable {
                 .reduce(Int64(0)) { $0 + $1.bytes }
             result.items.append(Candidate(title: name.replacingOccurrences(of: "_", with: " "),
                                           subtitle: image ?? "Android • AVD", icon: "smartphone", bytes: scan.bytes,
-                                          risk: .permanent, operation: .android(name), activity: activity,
+                                          risk: .permanent, operation: .android(name), managedPaths: [url, ini], activity: activity,
                                           cacheGroup: "Виртуальные устройства", deviceFiles: [deviceKey, configKey],
                                           deviceContents: scan.deviceContents, blockedReason: reason,
                                           snapshotBytes: scan.children.first { $0.url.lastPathComponent == "snapshots" }?.bytes,

@@ -65,3 +65,31 @@ import Testing
     model.hideRecent = false
     #expect(model.selected.count == 1)
 }
+
+@MainActor
+@Test func safeJunkCheckboxRespectsGroupsFiltersAndManualChoices() {
+    let model = Model()
+    model.page = .junk
+    func item(_ name: String, _ kind: JunkKind, _ risk: Risk, busy: Bool = false) -> Candidate {
+        Candidate(title: name, subtitle: "", icon: "", bytes: 100, risk: risk,
+                  operation: .trash(URL(filePath: "/tmp/" + name), Identity(device: 0, inode: 1, created: 0, nanos: 0)),
+                  junk: kind, activity: Activity(Date(), source: .modified), blockedReason: busy ? "Busy" : nil)
+    }
+    model.findings.items = [item("pip", .packages, .cache), item("npm", .packages, .cache),
+                            item("gradle", .packages, .review), item("busy", .packages, .cache, busy: true),
+                            item("log", .logs, .disposable), item("fresh", .logs, .review),
+                            item("manual", .downloads, .review), item("project", .projects, .review)]
+    model.toggle("/tmp/manual")
+    model.setSafeJunk(true, group: .packages)
+    #expect(model.chosen.map(\.title) == ["pip", "npm", "manual"])
+    model.setSafeJunk(true)
+    #expect(model.chosen.map(\.title) == ["pip", "npm", "log", "manual"])
+    model.setSafeJunk(false, group: .packages)
+    #expect(model.chosen.map(\.title) == ["log", "manual"])
+    model.setSafeJunk(false)
+    #expect(model.chosen.map(\.title) == ["manual"])
+    model.query = "npm"
+    model.setSafeJunk(true)
+    model.query = ""
+    #expect(model.chosen.map(\.title) == ["npm"])
+}

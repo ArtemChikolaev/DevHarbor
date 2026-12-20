@@ -142,10 +142,7 @@ struct FindingsView: View {
                             }
                             Spacer()
                             if model.page == .junk {
-                                Button("Выбрать устаревшие") {
-                                    model.selectVisible { $0.risk == .disposable }
-                                }.disabled(!items.contains { $0.risk == .disposable && $0.blockedReason == nil })
-                                    .help("Только старые временные файлы, журналы и отчёты о сбоях")
+                                safeToggle(items)
                             }
                             if model.page == .caches {
                                 Button("Кэши от 30 дней") {
@@ -219,11 +216,32 @@ struct FindingsView: View {
         }
     }
 
+    private func safeToggle(_ items: [Candidate], group: JunkKind? = nil) -> some View {
+        let eligible = items.filter(\.safeForJunkSelection)
+        let count = eligible.filter { model.selected.contains($0.id) }.count
+        let title = group.map { "Выбрать безопасные • " + $0.rawValue } ?? "Выбрать безопасные"
+        // Two aggregate bindings give macOS a native mixed checkbox without a write per file.
+        let flags = [count > 0, count > 0 && count == eligible.count].map { flag in
+            Binding(get: { flag }, set: { model.setSafeJunk($0, group: group) })
+        }
+        let toggle = Toggle(sources: flags, isOn: \.self) { Text(title) }
+            .toggleStyle(.checkbox)
+            .disabled(eligible.isEmpty)
+            .help(eligible.isEmpty ? "Нет доступных объектов с низким риском" :
+                  "Низкий риск • \(eligible.count) • \(eligible.total.size). Ручной выбор остальных файлов сохранится.")
+        return Group {
+            if group == nil { toggle }
+            else { toggle.labelsHidden() }
+        }
+    }
+
     @ViewBuilder private func category(_ group: JunkKind, _ members: [Candidate]) -> some View {
         let available = members.filter { $0.blockedReason == nil }
         let ids = Set(available.map(\.id))
         let count = model.selected.intersection(ids).count
+        let safe = available.filter(\.safeForJunkSelection)
         HStack {
+            safeToggle(members, group: group)
             Button {
                 if !expanded.insert(group).inserted { expanded.remove(group) }
             } label: {
@@ -250,19 +268,13 @@ struct FindingsView: View {
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            let bulk = Set(available.filter { item in
-                item.risk == .disposable || group == .partial ||
-                    ([.caches, .derived].contains(group) && (item.activity?.days(at: Date()) ?? 0) >= 30)
-            }.map(\.id))
-            if bulk.isEmpty {
+            if safe.isEmpty {
                 Text("Вручную").foregroundStyle(.orange).frame(width: 116)
             } else {
-                let all = bulk.isSubset(of: model.selected)
-                Button(all ? "Снять выбор" : (group.days == 0 ? "Устаревшие" : "Выбрать все")) {
-                    if all { model.selected.subtract(bulk) }
-                    else { model.selected.formUnion(bulk) }
+                VStack(spacing: 3) {
+                    Text("Низкий риск").foregroundStyle(.teal)
+                    Text(safe.total.size).font(.caption).foregroundStyle(.secondary)
                 }.frame(width: 116)
-                    .help("Только доступные объекты. Журналы от 14 дней, кэши и сборки от 30 дней.")
             }
         }.frame(minHeight: 76)
         if expanded.contains(group) {
@@ -283,7 +295,7 @@ struct FindingsView: View {
         }
         let disabled = item.blockedReason != nil ||
             (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
-        let badge = item.blockedReason ?? (model.page == .caches
+        let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : model.page == .caches
             ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue)
         return HStack(spacing: 9) {
             Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },

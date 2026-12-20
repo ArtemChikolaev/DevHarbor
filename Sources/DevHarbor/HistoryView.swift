@@ -4,6 +4,7 @@ import SwiftUI
 struct HistoryView: View {
     @Bindable var model: Model
     @State private var expanded = Set<UUID>()
+    @State private var restoring: ApplicationRestore?
 
     var body: some View {
         if model.history.isEmpty {
@@ -29,6 +30,16 @@ struct HistoryView: View {
                             ForEach(operations) { operation in
                                 header(operation)
                                 if expanded.contains(operation.id) {
+                                    if let plan = ApplicationRestore(operation), !plan.pending.isEmpty {
+                                        let missing = plan.pending.filter { model.restoreStates[$0.id] == .missing }.count
+                                        HStack {
+                                            Text(missing == 0 ? "Осталось вернуть: \(plan.pending.count)" : "Нет в Корзине: \(missing)")
+                                                .foregroundStyle(.secondary)
+                                            Spacer()
+                                            Button("Восстановить приложение…") { restoring = plan }
+                                                .buttonStyle(.borderedProminent).disabled(missing > 0)
+                                        }.padding(.vertical, 10).padding(.leading, 32)
+                                    }
                                     ForEach(operation.records) { record in
                                         fileRow(record)
                                     }
@@ -37,6 +48,34 @@ struct HistoryView: View {
                         }.padding(.horizontal, 16)
                     }.panel()
                 }
+            }
+            .sheet(item: $restoring) { plan in
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Восстановить \(plan.bundle.deletingPathExtension().lastPathComponent)?")
+                        .font(.title2.bold())
+                    Text("DevHarbor проверит исходные пути и вернёт объекты без замены существующих файлов. Для защищённых объектов Finder может запросить пароль администратора.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    if plan.pending.contains(where: { $0.isLaunchItem }) {
+                        Label("Вместе с приложением вернётся автозапуск службы. Для запуска может потребоваться перезагрузка Mac.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(plan.pending) { record in
+                                Text(record.original?.shortPath ?? record.title).textSelection(.enabled)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 180).panel(12)
+                    HStack {
+                        Text("Объектов: \(plan.pending.count)").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Отмена") { restoring = nil }.keyboardShortcut(.cancelAction)
+                        Button("Восстановить всё") {
+                            restoring = nil
+                            model.restoreApplication(plan)
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }.padding(24).frame(width: 540)
             }
             .alert("Очистить всю историю?", isPresented: $model.clearHistory) {
                 Button("Отмена", role: .cancel) {}

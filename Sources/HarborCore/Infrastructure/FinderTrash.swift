@@ -8,7 +8,12 @@ package enum FinderTrash {
             set sourceItem to POSIX file (item 1 of argv) as alias
             try
                 with timeout of 180 seconds
-                    tell application "Finder" to set movedItem to delete sourceItem
+                    if (count of argv) is 1 then
+                        tell application "Finder" to set movedItem to delete sourceItem
+                    else
+                        set destinationFolder to POSIX file (item 2 of argv) as alias
+                        tell application "Finder" to set movedItem to move sourceItem to destinationFolder without replacing
+                    end if
                 end timeout
                 return POSIX path of (movedItem as alias)
             on error messageText number code
@@ -18,9 +23,23 @@ package enum FinderTrash {
         """
 
     package static func move(_ source: URL) throws -> URL {
+        try run([source.path])
+    }
+
+    static func restore(_ source: URL, to target: URL) throws {
+        guard source.lastPathComponent == target.lastPathComponent else {
+            throw HarborError("Имя в Корзине изменилось. Верните объект через Finder.")
+        }
+        let result = try run([source.path, target.deletingLastPathComponent().path])
+        guard result.path == target.path else {
+            throw HarborError("Проверьте расположение возвращённого объекта в Finder.")
+        }
+    }
+
+    private static func run(_ paths: [String]) throws -> URL {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/osascript")
-        process.arguments = ["-e", script, source.path]
+        process.arguments = ["-e", script] + paths
         let data = try LocalCommands.output(process, timeout: .seconds(200))
         let response = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
         switch response {
@@ -31,7 +50,7 @@ package enum FinderTrash {
         case let path where path.hasPrefix("/"):
             return URL(filePath: path)
         default:
-            throw HarborError("Finder не подтвердил перенос (\(response)). Проверьте Корзину. Для программ со службами используйте деинсталлятор разработчика.")
+            throw HarborError("Finder не подтвердил перенос (\(response)). Проверьте исходную папку и Корзину.")
         }
     }
 }

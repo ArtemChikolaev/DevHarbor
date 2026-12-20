@@ -36,10 +36,10 @@ package enum JunkKind: String, CaseIterable, Sendable {
 
     package var detail: String {
         switch self {
-        case .caches: "Закройте приложения перед очисткой"
+        case .caches: "Автовыбор от 7 дней • закройте приложения"
         case .packages: "Пакеты придётся скачать заново"
-        case .derived: "Xcode заново создаст индексы и сборки"
-        case .logs: "Быстрый выбор только от 14 дней"
+        case .derived: "Автовыбор от 7 дней • потребуется пересборка"
+        case .logs: "Автовыбор от 14 дней"
         default: "От \(days) дн."
         }
     }
@@ -47,6 +47,8 @@ package enum JunkKind: String, CaseIterable, Sendable {
     func risk(modified: Int, now: Date) -> Risk {
         switch self {
         case .temporary, .reports: .disposable
+        case .caches, .derived:
+            modified > 0 && modified <= Int(now.timeIntervalSince1970) - 7 * 86_400 ? .cache : .review
         case .logs where modified <= Int(now.timeIntervalSince1970) - 14 * 86_400: .disposable
         default: .review
         }
@@ -144,7 +146,7 @@ package struct JunkFinder: Sendable {
         for cache in Inventory.packageCaches {
             try Task.checkCancellation()
             let url = home.appending(path: cache.path)
-            if let item = try candidate(url: url, kind: .packages, now: now, open: open, title: cache.title),
+            if let item = try candidate(url: url, kind: .packages, now: now, open: open, packageCache: cache),
                case .trash(_, let id) = item.operation, seen.insert(id).inserted {
                 result.items.append(item)
             }
@@ -223,7 +225,8 @@ package struct JunkFinder: Sendable {
         }
     }
 
-    private func candidate(url: URL, kind: JunkKind, now: Date, open: OpenFiles, title: String? = nil) throws -> Candidate? {
+    private func candidate(url: URL, kind: JunkKind, now: Date, open: OpenFiles,
+                           packageCache: (path: String, title: String, risk: Risk)? = nil) throws -> Candidate? {
         var info = stat()
         let cutoff = kind.days == 0 ? Int.max : Int(now.timeIntervalSince1970) - kind.days * 86_400
         guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
@@ -243,8 +246,10 @@ package struct JunkFinder: Sendable {
             bytes = info.st_blocks * 512
         }
         guard bytes > 0, !busy || kind.days == 0 else { return nil }
-        return Candidate(title: title ?? url.lastPathComponent, subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
-                         icon: kind.symbol, bytes: bytes, risk: kind.risk(modified: modified, now: now),
+        let risk = packageCache?.risk == .cache ? Risk.cache : kind.risk(modified: modified, now: now)
+        return Candidate(title: packageCache?.title ?? url.lastPathComponent,
+                         subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
+                         icon: kind.symbol, bytes: bytes, risk: risk,
                          operation: .trash(url, id), junk: kind,
                          activity: .modified(modified), blockedReason: busy ? "Используется" : nil)
     }

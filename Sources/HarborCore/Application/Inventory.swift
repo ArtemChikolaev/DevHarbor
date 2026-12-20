@@ -45,8 +45,8 @@ package struct Inventory: Sendable {
         Rule("Library/Caches/CocoaPods", "CocoaPods", "CocoaPods заново загрузит зависимости", "cube.fill"),
     ]
 
-    static var packageCaches: [(path: String, title: String)] {
-        packageRules.map { ($0.path, $0.title) }
+    static var packageCaches: [(path: String, title: String, risk: Risk)] {
+        packageRules.map { ($0.path, $0.title, $0.risk) }
     }
 
     private static let rules = packageRules + [

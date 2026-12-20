@@ -28,9 +28,16 @@ package struct Trash: Recycling {
     }
 
     package func restore(_ receipt: Receipt) throws {
+        let (source, target) = try restorePaths(receipt)
+        try FileManager.default.moveItem(at: source, to: target)
+    }
+
+    func restorePaths(_ receipt: Receipt, systemService: Bool = false) throws -> (URL, URL) {
         guard !receipt.restored, let source = receipt.trashed, let target = receipt.original,
               target.isFileURL, target.path == target.standardizedFileURL.path,
               source.deletingLastPathComponent().path == home.appending(path: ".Trash").path,
+              (systemService && receipt.isLaunchItem &&
+               ["/Library/LaunchDaemons", "/Library/LaunchAgents"].contains(target.deletingLastPathComponent().path)) ||
               Inventory.knownCache(target, home: home) || JunkFinder.canRestore(target, from: source, home: home) ||
               [home.appending(path: "Library"), home.appending(path: "Applications"), URL(filePath: "/Applications")]
                 .contains(where: { target.path.hasPrefix($0.path + "/") }),
@@ -38,11 +45,13 @@ package struct Trash: Recycling {
             throw HarborError("Не удалось подтвердить путь или найти объект в Корзине. Проверьте его через Finder.")
         }
         let parent = target.deletingLastPathComponent()
+        var info = stat()
         guard parent.resolvingSymlinksInPath().path == parent.path,
-              !FileManager.default.fileExists(atPath: target.path) else {
+              lstat(parent.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              lstat(target.path, &info) == -1, errno == ENOENT else {
             throw HarborError("Исходный путь занят или изменился. Восстановите файл вручную через Finder.")
         }
-        try FileManager.default.moveItem(at: source, to: target)
+        return (source, target)
     }
 }
 
@@ -51,13 +60,13 @@ package extension Receipt {
 
     var restoreState: RestoreState {
         guard let trashed, let identity else { return .missing }
-        if requiresFinder { return .finder }
+        if trashed.deletingLastPathComponent().path != URL.homeDirectory.appending(path: ".Trash").path { return .finder }
         var info = stat()
         guard lstat(trashed.path, &info) == 0 else { return errno == ENOENT ? .missing : .finder }
         guard info.st_dev == identity.device, info.st_ino == identity.inode,
               info.st_birthtimespec.tv_sec == identity.created, info.st_birthtimespec.tv_nsec == identity.nanos
         else { return .missing }
-        return info.st_uid == getuid() ? .available : .finder
+        return info.st_uid == getuid() && !requiresFinder ? .available : .finder
     }
 
     var requiresFinder: Bool {

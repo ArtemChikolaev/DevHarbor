@@ -97,6 +97,15 @@ final class Model {
         selected = Set(visibleResources.filter { $0.blockedReason == nil && include($0) }.map(\.id))
     }
 
+    func setSafeJunk(_ enabled: Bool, group: JunkKind? = nil) {
+        guard page == .junk, !changing else { return }
+        let ids = visibleResources.filter {
+            $0.safeForJunkSelection && (group == nil || $0.junk == group)
+        }.map(\.id)
+        if enabled { selected.formUnion(ids) }
+        else { selected.subtract(ids) }
+    }
+
     var actionTitle: String {
         switch page {
         case .applications where current.map({ selected.contains($0.id) }) == true: "Удалить приложение…"
@@ -238,7 +247,7 @@ final class Model {
             start({ [resources] in try resources.simulators() }) { self.findings = $0 }
         case .history:
             start({ [journal] in
-                let records = try journal.load()
+                let records = try journal.loadForRestore()
                 var states: [UUID: Receipt.RestoreState] = [:]
                 for record in records where !record.restored && record.trashed != nil {
                     try Task.checkCancellation()
@@ -365,6 +374,25 @@ final class Model {
     private func updateProgress(_ index: Int) -> Bool {
         completed = index
         return !stopRequested
+    }
+
+    func restoreApplication(_ plan: ApplicationRestore) {
+        guard !changing, !plan.pending.isEmpty else { return }
+        changing = true
+        status = nil
+        start({ [journal] in
+            do { try plan.perform(journal: journal); return "" }
+            catch { return error.localizedDescription }
+        }) { problem in
+            self.changing = false
+            self.disk.markStale()
+            if problem.isEmpty {
+                self.status = "Восстановлено • " + plan.bundle.lastPathComponent
+            } else {
+                self.message = problem + "\nПроверьте состояние каждого объекта в истории."
+            }
+            self.reload()
+        }
     }
 
     func restore(_ receipt: Receipt) {

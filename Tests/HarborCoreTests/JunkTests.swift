@@ -138,3 +138,20 @@ private extension Sandbox {
     #expect(lstat(file.path, &info) == 0)
     #expect(result.dockerDiskBytes == info.st_blocks * 512)
 }
+
+@Test func safeJunkSelectionOnlyOffersLowRiskCachesAndOldLogs() throws {
+    let box = try Sandbox()
+    for path in ["Library/Caches/Old", "Library/Caches/Fresh", "Library/Developer/Xcode/DerivedData/Demo"] {
+        let file = try box.file(path + "/data")
+        try age(file.deletingLastPathComponent(), days: 12)
+        if !path.contains("Fresh") { try age(file, days: 7) }
+    }
+    try box.file("Library/Caches/pip/file")
+    try box.file(".gradle/caches/file")
+    try box.file("Library/Logs/recent.log")
+    try age(box.file("Library/Logs/old.log"), days: 14)
+    try age(box.file("Downloads/partial.part"), days: 20)
+    let items = try box.junk.find(downloads: true, project: nil).items
+    #expect(items.count == 8)
+    #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) == ["Old", "Demo", "Python · pip", "old.log"])
+}

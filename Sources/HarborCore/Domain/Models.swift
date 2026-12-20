@@ -85,6 +85,14 @@ package struct Candidate: Identifiable, Sendable {
     package let risk: Risk
     package let operation: Operation
     package var junk: JunkKind? = nil
+    package var safeForJunkSelection: Bool {
+        guard blockedReason == nil, activity != nil else { return false }
+        switch junk {
+        case .temporary, .reports, .logs: return risk == .disposable
+        case .caches, .packages, .derived: return risk == .cache
+        default: return false
+        }
+    }
     package var activity: Activity? = nil
     package var cacheGroup: String? = nil
     var deviceFiles: [Identity] = []
@@ -111,7 +119,7 @@ package struct Findings: Sendable {
     package init() {}
 }
 
-package struct Receipt: Codable, Identifiable, Sendable {
+package struct Receipt: Codable, Identifiable, Equatable, Sendable {
     package let id: UUID
     package let date: Date
     package let title: String

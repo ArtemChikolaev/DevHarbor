@@ -138,3 +138,55 @@ private struct StagedTrash: Recycling {
                          trashed: URL(filePath: "/.Trash/example.app"), identity: nil)
     #expect(HistoryOperation.group([cached]).first?.title == "Очистка кэшей")
 }
+
+@Test func toolsLimitScopeAndRecheckSdkLockBeforeMoving() async throws {
+    let box = try Sandbox()
+    for path in [".dartServer/.analysis-driver/00/item", ".dartServer/.prompts/file", ".pub-cache/git/pkg/.git/config",
+                 ".pub-cache/bin/fvm", ".pub-cache/global_packages/package", ".pub-cache/hosted/pub.dev/pkg/file",
+                 ".pub-cache/hosted/private/file", "go/pkg/mod/github.com/pkg/file", ".gradle/wrapper/dists/gradle-8.9-bin/file",
+                 "fvm/versions/3.38.10/bin/flutter", "fvm/versions/3.38.10/bin/cache/artifacts/engine/sample",
+                 "fvm/versions/3.38.10/bin/cache/dart-sdk/data", "fvm/versions/other/bin/flutter",
+                 "fvm/versions/other/bin/cache/artifacts/engine/sample", "development/flutter/bin/cache/artifacts/engine/file"] {
+        try box.file(path)
+    }
+    let items = try box.inventory.tools().items
+    #expect(items.count == 5)
+    let safe = items.filter { $0.risk == .cache }
+    #expect(Set(safe.map(\.id)) == Set([".dartServer/.analysis-driver", "fvm/versions/3.38.10/bin/cache/artifacts"].map {
+        box.home.appending(path: $0).path
+    }))
+    #expect(items.allSatisfy { box.inventory.isCache($0.url!) && $0.blockedReason == nil })
+    let sdk = try #require(safe.first { $0.id.hasSuffix("artifacts") })
+    let lock = try box.file("fvm/versions/3.38.10/bin/cache/lockfile")
+    let handle = try FileHandle(forReadingFrom: lock)
+    let out = await Cleanup(trash: StagedTrash(box: box.home), inventory: box.inventory).perform([sdk])
+    #expect(out.receipts.isEmpty && out.failures.count == 1)
+    try handle.close()
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let done = await Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory).perform(items)
+    #expect(done.receipts.count == 5 && done.failures.isEmpty)
+    for receipt in done.receipts {
+        try Trash(home: box.home).restore(receipt)
+        #expect(FileManager.default.fileExists(atPath: receipt.original!.path))
+    }
+    for path in [".pub-cache", ".pub-cache/git", "fvm/versions/3.38.10", "fvm/versions/other/bin/cache/artifacts"] {
+        #expect(!box.inventory.isCache(box.home.appending(path: path)))
+    }
+}
+
+@Test func toolsSplitCppIndexesAndIgnoreSymlinks() throws {
+    let box = try Sandbox()
+    let base = "Library/Caches/vscode-cpptools/"
+    let names = ["a","b","c","d"].map { String(repeating: $0, count: 32) }
+    for name in names.prefix(3) { try box.file(base + name + "/.browse.VC.db") }
+    try box.file(base + names[2] + "/important")
+    try FileManager.default.createSymbolicLink(at: box.home.appending(path: base + names[3]), withDestinationURL: box.home)
+    let open = try FileHandle(forReadingFrom: box.home.appending(path: base + names[1] + "/.browse.VC.db"))
+    defer { try? open.close() }
+    let items = try box.inventory.tools().items
+    #expect(items.count == 3)
+    let free = items.filter { $0.blockedReason == nil }
+    #expect(free.map { $0.url!.lastPathComponent } == [names[0]])
+    #expect(try JunkFinder(home: box.home, temporary: []).find(downloads: false, project: nil).items.isEmpty)
+}

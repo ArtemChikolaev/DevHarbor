@@ -6,6 +6,7 @@ enum Page: String, CaseIterable, Identifiable {
     case overview = "Обзор"
     case junk = "Найти мусор"
     case disk = "Анализ диска"
+    case tools = "Инструменты"
     case caches = "Кэши и сборки"
     case simulators = "Эмуляторы"
     case docker = "Docker"
@@ -18,6 +19,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .overview: "square.grid.2x2.fill"
         case .junk: "sparkles"
         case .disk: "chart.pie.fill"
+        case .tools: "wrench.and.screwdriver.fill"
         case .caches: "hammer.fill"
         case .simulators: "iphone.gen3"
         case .docker: "shippingbox.fill"
@@ -31,6 +33,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .overview: "Хранилище Mac и инструменты очистки"
         case .junk: "Кэши, журналы, временные файлы и следы сборок"
         case .disk: "Изучите содержимое диска или отдельной папки"
+        case .tools: "Индексы, пакеты и артефакты сборок • закройте IDE и остановите сборки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
         case .simulators: "Устаревшие • запуск более 90 дней назад или от 30 дней без рантайма"
         case .docker: "По дате создания образа • слои могут использоваться совместно"
@@ -106,6 +109,22 @@ final class Model {
         else { selected.subtract(ids) }
     }
 
+    func setSafeTools(_ enabled: Bool, group: String? = nil) {
+        guard page == .tools, !changing else { return }
+        let ids = visibleResources.filter {
+            $0.blockedReason == nil && $0.risk == .cache && (group == nil || $0.cacheGroup == group)
+        }.map(\.id)
+        if enabled { selected.formUnion(ids) }
+        else { selected.subtract(ids) }
+    }
+
+    func selectAvailableCaches() {
+        guard page == .junk, !changing else { return }
+        selected.formUnion(visibleResources.filter {
+            $0.junk == .caches && $0.blockedReason == nil
+        }.map(\.id))
+    }
+
     var actionTitle: String {
         switch page {
         case .applications where current.map({ selected.contains($0.id) }) == true: "Удалить приложение…"
@@ -121,6 +140,7 @@ final class Model {
             return "\(action) «\(current.name)»"
         case .simulators: return "Удаление эмуляторов"
         case .docker: return "Удаление образов Docker"
+        case .tools: return "Очистка инструментов разработки"
         case .caches: return "Очистка кэшей и сборок"
         case .junk:
             let groups = Set(chosen.compactMap(\.junk))
@@ -222,6 +242,8 @@ final class Model {
         cancelled = false
         findings = Findings()
         switch page {
+        case .tools:
+            start({ [inventory] in try inventory.tools() }) { self.findings = $0 }
         case .overview, .caches:
             cacheSummary = nil
             start({ [inventory] in try inventory.caches() }) { result in

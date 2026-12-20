@@ -36,7 +36,7 @@ package enum JunkKind: String, CaseIterable, Sendable {
     package var detail: String {
         switch self {
         case .temporary: "До 7 дней — только ручной выбор"
-        case .caches: "Веб-кэши любого возраста • остальные от 7 дней"
+        case .caches: "Любой срок • закройте приложения перед очисткой"
         case .packages: "Пакеты придётся скачать заново"
         case .derived: "Кэши и файлы сборки любого возраста"
         case .logs: "Автовыбор от 14 дней"
@@ -51,7 +51,7 @@ package enum JunkKind: String, CaseIterable, Sendable {
         case .reports: return .disposable
         case .temporary where age >= 7 * 86_400: return .disposable
         case .logs where age >= 14 * 86_400: return .disposable
-        case .caches: return CachePolicy.application(url, old: age >= 7 * 86_400)
+        case .caches: return CachePolicy.application(url)
         case .derived: return CachePolicy.derivedData(url, old: age >= 7 * 86_400)
         default: return .review
         }
@@ -109,23 +109,23 @@ package struct JunkFinder: Sendable {
                 let isFolder = info.st_mode & S_IFMT == S_IFDIR
                 guard isFolder || info.st_mode & S_IFMT == S_IFREG else { continue }
                 if let group = kind(url, isFolder) {
-                    if let item = try candidate(url: url, kind: group, now: now, open: open),
-                       case .trash(_, let id) = item.operation, seen.insert(id).inserted {
-                        if group == .caches, item.blockedReason == nil {
-                            let parts = CachePolicy.webCaches(in: url)
-                            if !parts.isEmpty {
-                                for part in parts {
-                                    try Task.checkCancellation()
-                                    if let cache = try candidate(url: part, kind: .caches, now: now, open: open, webRoot: url),
-                                       case .trash(_, let partID) = cache.operation, seen.insert(partID).inserted {
-                                        result.items.append(cache)
-                                    }
-                                }
-                                continue
+                    guard var item = try candidate(url: url, kind: group, now: now, open: open),
+                          case .trash(_, let id) = item.operation, seen.insert(id).inserted else { continue }
+                    if group == .caches {
+                        let parts = CachePolicy.webCaches(in: url)
+                        if !parts.isEmpty {
+                            for part in parts {
+                                try Task.checkCancellation()
+                                guard var cache = try candidate(url: part, kind: .caches, now: now, open: open, webRoot: url),
+                                      case .trash(_, let partID) = cache.operation, seen.insert(partID).inserted else { continue }
+                                cache.blockedReason = item.blockedReason ?? cache.blockedReason
+                                result.items.append(cache)
                             }
+                            continue
                         }
-                        result.items.append(item)
+                        item.blockedReason = CachePolicy.protection(url) ?? item.blockedReason
                     }
+                    result.items.append(item)
                 } else if depth > 1, isFolder, !name.hasPrefix("."),
                           !["app", "bundle", "photoslibrary", "framework", "pkg"].contains(url.pathExtension.lowercased()),
                           !["node_modules", "build", "target", "Library", "Pods", "vendor"].contains(name) {
@@ -156,8 +156,15 @@ package struct JunkFinder: Sendable {
         try visit(caches, depth: 1) { url, directory in
             let name = url.lastPathComponent.lowercased()
             guard directory, !name.hasPrefix("com.apple."), !Inventory.knownCache(url, home: home),
-                  !["cloudkit", "google", "devharbor"].contains(name) else { return nil }
+                  !["cloudkit", "google", "devharbor", "vscode-cpptools"].contains(name) else { return nil }
             return .caches
+        }
+        // Chrome shares its vendor directory with IDE caches. Never offer the parent.
+        let chrome = caches.appending(path: "Google/Chrome")
+        if (try? trash.identity(chrome)) != nil {
+            try visit(chrome.deletingLastPathComponent(), depth: 1) { url, directory in
+                directory && url.path == chrome.path ? .caches : nil
+            }
         }
         for cache in Inventory.packageCaches {
             try Task.checkCancellation()
@@ -240,6 +247,8 @@ package struct JunkFinder: Sendable {
             // profile for open files, not for the presence of that sibling.
             guard let profile = try candidate(url: root, kind: .caches, now: now, open: files),
                   profile.blockedReason == nil else { throw changed }
+        } else if kind == .caches {
+            guard CachePolicy.protection(url) == nil, CachePolicy.webCaches(in: url).isEmpty else { throw changed }
         }
         let cache = kind == .packages ? Inventory.packageCaches.first { home.appending(path: $0.path).path == url.path } : nil
         guard kind != .projects || Self.isProjectOutput(url),
@@ -277,7 +286,9 @@ package struct JunkFinder: Sendable {
         let title: String
         if let webRoot {
             guard url.path.hasPrefix(webRoot.path + "/") else { return nil }
-            title = webRoot.lastPathComponent + " · " + url.lastPathComponent
+            let profile = url.deletingLastPathComponent().lastPathComponent
+            let prefix = ["Browser", "WebKit", "Default"].contains(profile) ? "" : profile + " · "
+            title = webRoot.lastPathComponent + " · " + prefix + url.lastPathComponent
             risk = .cache
         } else {
             title = packageCache?.title ?? url.lastPathComponent

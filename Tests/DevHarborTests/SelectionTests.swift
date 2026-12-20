@@ -93,3 +93,26 @@ import Testing
     model.query = ""
     #expect(model.chosen.map(\.title) == ["npm"])
 }
+
+@MainActor
+@Test func toolAndCacheBulkSelectionRespectsVisibilityAndProtection() {
+    let model = Model()
+    func item(_ name: String, _ risk: Risk, locked: Bool = false) -> Candidate {
+        Candidate(title: name, subtitle: "", icon: "", bytes: 42, risk: risk, operation: .android(name),
+                  junk: .caches, cacheGroup: "Tools", blockedReason: locked ? "Busy" : nil)
+    }
+    model.page = .tools
+    model.findings.items = [item("Index", .cache), item("Pkg", .review), item("Used", .cache, locked: true)]
+    model.setSafeTools(true)
+    #expect(model.chosen.map(\.title) == ["Index"])
+    model.toggle("avd:Pkg")
+    model.setSafeTools(false, group: "Tools")
+    #expect(model.chosen.map(\.title) == ["Pkg"])
+    model.page = .junk
+    model.query = "Index"
+    model.selectAvailableCaches()
+    #expect(model.chosen.map(\.title) == ["Index"])
+    model.query = ""
+    model.selectAvailableCaches()
+    #expect(model.chosen.map(\.title) == ["Index", "Pkg"])
+}

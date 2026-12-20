@@ -110,10 +110,10 @@ struct MainView: View {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
                 Text("DevHarbor").font(.system(size: 19, weight: .bold, design: .rounded))
-            }.padding(.top, 43).padding(.bottom, 20).padding(.leading, 6)
+            }.padding(.top, 37).padding(.bottom, 12).padding(.leading, 6)
             destinations([.overview, .disk, .junk, .applications])
             Text("РАЗРАБОТКА").sectionLabel()
-            destinations([.caches, .simulators, .docker])
+            destinations([.tools, .caches, .simulators, .docker])
             Divider().padding(.vertical, 12).padding(.horizontal, 12)
             destinations([.history])
             Spacer()
@@ -145,7 +145,7 @@ struct MainView: View {
                 }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(active ? Color.white : .primary)
-                .frame(height: 37).padding(.horizontal, 10)
+                .frame(height: 35).padding(.horizontal, 10)
                 .background(active ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
             }

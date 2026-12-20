@@ -157,7 +157,7 @@ private extension Sandbox {
     try age(box.file("Downloads/partial.part"), days: 20)
     let items = try box.junk.find(downloads: true, project: nil).items
     #expect(items.count == 8)
-    #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) == ["Old", "Demo", "Python · pip", "old.log"])
+    #expect(Set(items.filter(\.safeForJunkSelection).map(\.title)) == ["Demo", "Python · pip", "old.log"])
 }
 
 @Test func freshWebCachesAreSeparateFromProfileAndRecheckedTogether() throws {
@@ -220,4 +220,42 @@ private extension Sandbox {
     try FileManager.default.moveItem(at: cache, to: box.home.appending(path: "moved"))
     let later = try box.junk.find(downloads: false, project: nil, now: Date(timeIntervalSinceNow: 60 * 86400)).items
     #expect(later.count == 1 && later.first?.safeForJunkSelection == false)
+}
+
+@Test func numberedProfilesAndPartitionsOnlyOfferDisposableSubfolders() throws {
+    let box = try Sandbox()
+    for profile in ["Dia/User Data/Profile 3", "Codex/Default", "Codex/Default/Partitions/web", "Google/Chrome/Profile 1"] {
+        try box.file("Library/Caches/" + profile + "/Cache/Cache_Data/data")
+        try box.file("Library/Caches/" + profile + "/Code Cache/js/index")
+        try box.file("Library/Caches/" + profile + "/Cookies")
+    }
+    try box.file("Library/Caches/Google/AndroidStudio/history")
+    let items = try box.junk.find(downloads: false, project: nil).items
+    #expect(items.count == 8)
+    #expect(items.allSatisfy { $0.safeForJunkSelection && ["Cache", "Code Cache"].contains($0.url?.lastPathComponent) })
+    let handle = try FileHandle(forReadingFrom: box.home.appending(path: "Library/Caches/Dia/User Data/Profile 3/Cookies"))
+    defer { try? handle.close() }
+    let busy = try box.junk.find(downloads: false, project: nil).items.filter { $0.title.hasPrefix("Dia") }
+    #expect(busy.count == 2 && busy.allSatisfy { $0.blockedReason != nil })
+    let item = try #require(items.first { $0.title.hasPrefix("Dia") })
+    #expect(throws: HarborError.self) { try box.junk.revalidate(item) }
+}
+
+@Test func unknownCachesStayManualAndProtectedDataIsBlockedRegardlessOfAge() throws {
+    let box = try Sandbox()
+    for path in ["App.ShipIt/update/Data", "App/org.sparkle-project.Sparkle/Installation/installer",
+                 "Gemini/Updates/file", "Ray/Clipboard/history", "ms-playwright/chromium/app",
+                 "GeoServices/tiles", "Unknown/mixed", "Http/Cache.db"] {
+        try box.file("Library/Caches/" + path)
+    }
+    try box.file(".cache/codex-runtimes/tool")
+    for date in [Date(), Date(timeIntervalSinceNow: 100 * 86400)] {
+        let items = try box.junk.find(downloads: false, project: nil, now: date).items
+        #expect(items.count == 8)
+        #expect(Set(items.filter { $0.blockedReason == nil }.map(\.title)) == ["Unknown", "Http"])
+        #expect(items.filter(\.safeForJunkSelection).map(\.title) == ["Http"])
+        for item in items where item.blockedReason != nil {
+            #expect(throws: HarborError.self) { try box.junk.revalidate(item, now: date) }
+        }
+    }
 }

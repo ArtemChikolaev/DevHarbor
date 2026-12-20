@@ -15,7 +15,7 @@ package struct Inventory: Sendable {
         self.roots = roots ?? [URL(filePath: "/Applications"), home.appending(path: "Applications")]
     }
 
-    private struct Rule {
+    struct Rule: Sendable {
         let path: String
         let title: String
         let note: String
@@ -23,12 +23,13 @@ package struct Inventory: Sendable {
         var group: String?
         var risk: Risk = .cache
 
-        init(_ path: String, _ title: String, _ note: String, _ icon: String, _ risk: Risk = .cache) {
+        init(_ path: String, _ title: String, _ note: String, _ icon: String, _ risk: Risk = .cache, group: String? = nil) {
             self.path = path
             self.title = title
             self.note = note
             self.icon = icon
             self.risk = risk
+            self.group = group
         }
     }
 
@@ -70,7 +71,7 @@ package struct Inventory: Sendable {
     ]
 
     static func knownCache(_ url: URL, home: URL) -> Bool {
-        rules.contains { rule in
+        DeveloperTools.known(url, home: home) || rules.contains { rule in
             let root = home.appending(path: rule.path).path
             return root == url.path || (splitPaths.contains(rule.path) && root == url.deletingLastPathComponent().path)
         }
@@ -104,6 +105,17 @@ package struct Inventory: Sendable {
             }
         }
         result.items.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+        return result
+    }
+
+    package func tools() throws -> Findings {
+        let open = try OpenFiles()
+        var result = try collect(DeveloperTools.rules(home: home), open: open)
+        for i in result.items.indices {
+            if let url = result.items[i].url, result.items[i].blockedReason == nil {
+                result.items[i].blockedReason = DeveloperTools.blocked(url, home: home, open: open)
+            }
+        }
         return result
     }
 
@@ -145,6 +157,9 @@ package struct Inventory: Sendable {
     func checkContents(_ item: Candidate, at url: URL, open: OpenFiles) throws {
         guard case .trash(_, let expected) = item.operation, try trash.identity(url) == expected else {
             throw HarborError("Объект изменился. Обновите список.")
+        }
+        if DeveloperTools.known(url, home: home), let reason = DeveloperTools.blocked(url, home: home, open: open) {
+            throw HarborError(reason)
         }
         let scan = try DiskScanner(checking: open).size(url)
         guard !scan.hasOpenFiles, !scan.mixedOwnership, !scan.containsRepository, scan.skipped == 0,

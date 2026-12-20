@@ -60,6 +60,7 @@ struct FindingsView: View {
     @Bindable var model: Model
     @State private var expanded = Set<JunkKind>()
     @State private var cacheGroups = Set<String>()
+    @State private var foldedTools: Set<String> = ["VS Code · индексы C++"]
     private var permanent: Bool { model.page == .docker || model.page == .simulators }
 
     var body: some View {
@@ -135,13 +136,13 @@ struct FindingsView: View {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
                             if items.total > 0 { Text("•  \(items.total.size)").foregroundStyle(.secondary) }
-                            if model.page == .junk, items.contains(where: { $0.blockedReason != nil }) {
+                            if model.page == .junk || model.page == .tools, items.contains(where: { $0.blockedReason != nil }) {
                                 Text("Доступно \(items.filter { $0.blockedReason == nil }.total.size)")
                                     .foregroundStyle(.secondary)
                                     .help("Закройте приложения и обновите список, чтобы проверить занятые файлы.")
                             }
                             Spacer()
-                            if model.page == .junk {
+                            if model.page == .junk || model.page == .tools {
                                 safeToggle(items)
                             }
                             if model.page == .caches {
@@ -172,6 +173,10 @@ struct FindingsView: View {
                                     (groups[$0]?.total ?? 0) > (groups[$1]?.total ?? 0)
                                 }, id: \.self) { group in
                                     if let members = groups[group] { category(group, members) }
+                                }
+                            } else if model.page == .tools {
+                                ForEach(CacheSection.sections(visible)) { group in
+                                    toolSection(group)
                                 }
                             } else if model.page == .caches {
                                 ForEach(CacheSection.sections(visible)) { group in
@@ -216,13 +221,16 @@ struct FindingsView: View {
         }
     }
 
-    private func safeToggle(_ items: [Candidate], group: JunkKind? = nil) -> some View {
-        let eligible = items.filter(\.safeForJunkSelection)
+    private func safeToggle(_ items: [Candidate], group: JunkKind? = nil, tool: String? = nil) -> some View {
+        let eligible = items.filter { model.page == .tools ? $0.risk == .cache && $0.blockedReason == nil : $0.safeForJunkSelection }
         let count = eligible.filter { model.selected.contains($0.id) }.count
-        let title = group.map { "Выбрать безопасные • " + $0.rawValue } ?? "Выбрать безопасные"
+        let title = (tool ?? group?.rawValue).map { "Выбрать безопасные • " + $0 } ?? "Выбрать безопасные"
         // Two aggregate bindings give macOS a native mixed checkbox without a write per file.
         let flags = [count > 0, count > 0 && count == eligible.count].map { flag in
-            Binding(get: { flag }, set: { model.setSafeJunk($0, group: group) })
+            Binding(get: { flag }, set: {
+                if model.page == .tools { model.setSafeTools($0, group: tool) }
+                else { model.setSafeJunk($0, group: group) }
+            })
         }
         let toggle = Toggle(sources: flags, isOn: \.self) { Text(title) }
             .toggleStyle(.checkbox)
@@ -230,8 +238,34 @@ struct FindingsView: View {
             .help(eligible.isEmpty ? "Нет доступных объектов с низким риском" :
                   "Низкий риск • \(eligible.count) • \(eligible.total.size). Ручной выбор остальных файлов сохранится.")
         return Group {
-            if group == nil { toggle }
+            if group == nil && tool == nil { toggle }
             else { toggle.labelsHidden() }
+        }
+    }
+
+    @ViewBuilder private func toolSection(_ group: CacheSection) -> some View {
+        let folded = foldedTools.contains(group.id)
+        HStack(spacing: 10) {
+            safeToggle(group.items, tool: group.id)
+            Button {
+                if !foldedTools.insert(group.id).inserted { foldedTools.remove(group.id) }
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: folded ? "chevron.right" : "chevron.down").frame(width: 14)
+                    Text(group.title).font(.headline)
+                    Text("\(model.selected.intersection(group.available).count) из \(group.items.count)")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(group.total.size).fontWeight(.semibold).monospacedDigit()
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }.padding(.vertical, 12)
+        Divider()
+        if !folded {
+            ForEach(group.items) { item in
+                row(item).padding(.leading, 22)
+                Divider()
+            }
         }
     }
 
@@ -255,7 +289,7 @@ struct FindingsView: View {
                         HStack(spacing: 8) {
                             Text("Выбрано \(count) из \(ids.count)")
                             if ids.count < members.count {
-                                Label("Занято: \(members.count - ids.count)", systemImage: "lock.fill").foregroundStyle(.orange)
+                                Label("Недоступно: \(members.count - ids.count)", systemImage: "lock.fill").foregroundStyle(.orange)
                             }
                         }.font(.caption).foregroundStyle(.secondary)
                     }
@@ -278,6 +312,20 @@ struct FindingsView: View {
             }
         }.frame(minHeight: 76)
         if expanded.contains(group) {
+            if group == .caches {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        let busy = members.filter { $0.blockedReason == "Используется" }.total
+                        if busy > 0 {
+                            Text("Занято \(busy.size) • закройте приложения и нажмите «Обновить».")
+                        }
+                        Text("Кнопка справа включает и кэши с пометкой «Вручную».").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Все доступные кэши") { model.selectAvailableCaches() }
+                        .disabled(ids.isEmpty || ids.isSubset(of: model.selected))
+                }.font(.callout).padding(.bottom, 10)
+            }
             ForEach(members) { item in
                 Divider()
                 row(item).padding(.leading, 14)
@@ -295,8 +343,9 @@ struct FindingsView: View {
         }
         let disabled = item.blockedReason != nil ||
             (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
-        let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : model.page == .caches
-            ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue)
+        let cachePage = model.page == .caches || model.page == .tools
+        let riskLabel = cachePage ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue
+        let badge = item.blockedReason ?? (item.safeForJunkSelection ? "Низкий риск" : riskLabel)
         return HStack(spacing: 9) {
             Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },
                                              set: { _ in model.toggle(item.id) }))
@@ -306,7 +355,11 @@ struct FindingsView: View {
                     Glyph(name: item.icon, color: color)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        if item.cacheGroup == nil {
+                        if model.page == .tools {
+                            Text(item.subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(item.url?.shortPath ?? item.id).font(.caption).lineLimit(1)
+                                .truncationMode(.middle).foregroundStyle(.secondary)
+                        } else if item.cacheGroup == nil {
                             Text(item.subtitle).font(.callout).lineLimit(model.page == .caches || model.page == .applications ? 2 : 1)
                                 .truncationMode(.middle).foregroundStyle(.secondary)
                         }
@@ -342,6 +395,10 @@ struct Review: View {
                  ? "Штатная команда удалит выбранные ресурсы вместе с их данными. Отменить это действие нельзя."
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
+            if picked.contains(where: { $0.junk == .caches && $0.risk == .review }) {
+                Text("Выбраны кэши с неизвестным содержимым. Проверьте их в Finder перед переносом.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if let app = model.current, model.selected.contains(app.id) {
                 Text("Если прав недостаточно, DevHarbor запросит перенос через Finder. macOS может попросить доступ к Finder и пароль администратора. Связанные файлы перемещаются только после приложения.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -350,20 +407,15 @@ struct Review: View {
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(picked) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).fontWeight(.semibold)
-                            if item.junk == nil { Text(item.subtitle).font(.callout) }
-                            Text(item.activity.activityDetail).font(.caption).foregroundStyle(.secondary)
-                            Text(item.url?.shortPath ?? item.id).foregroundStyle(.secondary).textSelection(.enabled)
-                            if item.risk == .possible { Text("Совпадение только по имени").foregroundStyle(.orange) }
-                        }
-                        Divider()
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            }.frame(height: 205).panel()
+            List(picked) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title).fontWeight(.semibold)
+                    if item.junk == nil { Text(item.subtitle).font(.callout) }
+                    Text(item.activity.activityDetail).font(.caption).foregroundStyle(.secondary)
+                    Text(item.url?.shortPath ?? item.id).foregroundStyle(.secondary).textSelection(.enabled)
+                    if item.risk == .possible { Text("Совпадение только по имени").foregroundStyle(.orange) }
+                }.padding(.vertical, 6)
+            }.listStyle(.plain).scrollContentBackground(.hidden).frame(width: 518, height: 205).panel()
             HStack {
                 Text("Выбрано: \(picked.count)").foregroundStyle(.secondary)
                 Spacer()

@@ -12,7 +12,10 @@ struct CacheSection: Identifiable {
     static func sections(_ items: [Candidate]) -> [Self] {
         Dictionary(grouping: items) { $0.cacheGroup ?? $0.id }
             .map { Self(id: $0.key, items: $0.value) }
-            .sorted { $0.total > $1.total }
+            .sorted { lhs, rhs in
+                let a = lhs.total, b = rhs.total
+                return a == b ? lhs.id < rhs.id : a > b
+            }
     }
 
     var ageRange: String {

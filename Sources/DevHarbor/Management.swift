@@ -164,43 +164,25 @@ struct FindingsView: View {
                             Button("Снять выбор") { model.selected = [] }.disabled(model.selected.isEmpty)
                         }
                     }
-                    let visible = items
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            if model.page == .junk {
-                                let groups = Dictionary(grouping: visible, by: \.junk)
-                                ForEach(groups.keys.compactMap { $0 }.sorted {
-                                    (groups[$0]?.total ?? 0) > (groups[$1]?.total ?? 0)
-                                }, id: \.self) { group in
-                                    if let members = groups[group] { category(group, members) }
-                                }
-                            } else if model.page == .tools {
-                                ForEach(CacheSection.sections(visible)) { group in
-                                    toolSection(group)
-                                }
-                            } else if model.page == .caches {
-                                ForEach(CacheSection.sections(visible)) { group in
-                                    if group.first.cacheGroup != nil {
-                                        CacheHeader(model: model, group: group, expanded: $cacheGroups)
-                                        if cacheGroups.contains(group.id) {
-                                            ForEach(group.items) { item in
-                                                Divider()
-                                                row(item).padding(.leading, 24)
-                                            }
-                                        }
-                                    } else {
-                                        row(group.first)
-                                    }
-                                    Divider()
-                                }
-                            } else {
-                                ForEach(visible) { item in
-                                    row(item)
-                                    if item.id != visible.last?.id { Divider() }
-                                }
+                    let rows = FindingRow.rows(for: items, page: model.page, expanded: expanded,
+                                               cacheGroups: cacheGroups, foldedTools: foldedTools)
+                    List(rows) { entry in
+                        VStack(spacing: 0) {
+                            switch entry {
+                            case .junk(let kind, let members):
+                                category(kind, members)
+                            case .tool(let group):
+                                toolHeader(group)
+                            case .cache(let group):
+                                CacheHeader(model: model, group: group, expanded: $cacheGroups)
+                            case .item(let item, let nested):
+                                row(item).padding(.leading, nested ? 20 : 0)
                             }
-                        }.padding(.horizontal, 14)
-                    }.panel().id(model.current?.id)
+                        }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+                    }
+                    .listStyle(.plain).scrollContentBackground(.hidden)
+                    .panel().id(model.current?.id ?? model.page.id)
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Выбрано: \(model.selected.count)").font(.headline)
@@ -243,9 +225,9 @@ struct FindingsView: View {
         }
     }
 
-    @ViewBuilder private func toolSection(_ group: CacheSection) -> some View {
+    private func toolHeader(_ group: CacheSection) -> some View {
         let folded = foldedTools.contains(group.id)
-        HStack(spacing: 10) {
+        return HStack(spacing: 10) {
             safeToggle(group.items, tool: group.id)
             Button {
                 if !foldedTools.insert(group.id).inserted { foldedTools.remove(group.id) }
@@ -260,13 +242,6 @@ struct FindingsView: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
         }.padding(.vertical, 12)
-        Divider()
-        if !folded {
-            ForEach(group.items) { item in
-                row(item).padding(.leading, 22)
-                Divider()
-            }
-        }
     }
 
     @ViewBuilder private func category(_ group: JunkKind, _ members: [Candidate]) -> some View {
@@ -311,27 +286,21 @@ struct FindingsView: View {
                 }.frame(width: 116)
             }
         }.frame(minHeight: 76)
-        if expanded.contains(group) {
-            if group == .caches {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        let busy = members.filter { $0.blockedReason == "Используется" }.total
-                        if busy > 0 {
-                            Text("Занято \(busy.size) • закройте приложения и нажмите «Обновить».")
-                        }
-                        Text("Кнопка справа включает и кэши с пометкой «Вручную».").foregroundStyle(.secondary)
+        if group == .caches && expanded.contains(group) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    let busy = members.filter { $0.blockedReason == "Используется" }.total
+                    if busy > 0 {
+                        Text("Занято \(busy.size) • закройте приложения и нажмите «Обновить».")
                     }
-                    Spacer()
-                    Button("Все доступные кэши") { model.selectAvailableCaches() }
-                        .disabled(ids.isEmpty || ids.isSubset(of: model.selected))
-                }.font(.callout).padding(.bottom, 10)
-            }
-            ForEach(members) { item in
-                Divider()
-                row(item).padding(.leading, 14)
-            }
+                    Text("Кнопка справа включает и кэши с пометкой «Вручную».").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Все доступные кэши") { model.selectAvailableCaches() }
+                    .buttonStyle(.bordered)
+                    .disabled(ids.isEmpty || ids.isSubset(of: model.selected))
+            }.font(.callout).padding(.bottom, 10)
         }
-        Divider()
     }
 
     private func row(_ item: Candidate) -> some View {

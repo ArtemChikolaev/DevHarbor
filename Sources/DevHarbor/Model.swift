@@ -32,7 +32,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .junk: "Временные файлы, старые журналы, кэши и следы сборок"
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
-        case .simulators: "Устаревшие • нет рантайма или прошло больше 90 дней"
+        case .simulators: "Устаревшие • запуск более 90 дней назад или от 30 дней без рантайма"
         case .docker: "По дате создания образа • слои могут использоваться совместно"
         case .applications: "Сторонние приложения и связанные файлы"
         case .history: "Восстановление доступно до очистки Корзины"
@@ -83,6 +83,7 @@ final class Model {
 
     var visibleResources: [Candidate] {
         guard page != .applications else { return findings.items }
+        if query.isEmpty && !missingOnly && age == .all { return findings.items }
         let now = Date()
         return findings.items.filter { item in
             age.matches(item.activity, now: now) && (!missingOnly || item.missingRuntime) &&
@@ -108,6 +109,10 @@ final class Model {
     var busy: Bool { page == .disk ? disk.busy : loading }
     var problem: String? { page == .disk ? disk.problem : loadingError }
     var changing = false
+    var completed = 0
+    var batchCount = 0
+    var stopRequested = false
+    var cancelled = false
     var confirmation = false
     var clearHistory = false
     var message: String?
@@ -127,14 +132,13 @@ final class Model {
     init(inventory: Inventory = Inventory(), journal: Journal = Journal()) {
         self.inventory = inventory
         self.journal = journal
-        do { history = try journal.load() }
-        catch { message = error.localizedDescription }
     }
 
     private func start<T: Sendable>(_ operation: @Sendable @escaping () async throws -> T,
                                     finish: @escaping (T) -> Void) {
         work?.cancel()
         loading = true
+        cancelled = false
         loadingError = nil
         work = Task {
             let job = Task.detached(priority: .userInitiated, operation: operation)
@@ -156,7 +160,7 @@ final class Model {
     func stop() {
         guard !changing else { return }
         if page == .disk { disk.stop() }
-        else { stopLoading() }
+        else { stopLoading(); cancelled = true }
     }
 
     private func stopLoading() {
@@ -169,6 +173,7 @@ final class Model {
         guard !changing else { return }
         guard page != destination else { return }
         stopLoading()
+        cancelled = false
         page = destination
         current = nil
         query = ""
@@ -184,9 +189,11 @@ final class Model {
         guard !changing else { return }
         volume = Volume.startup()
         selected = []
+        cancelled = false
         findings = Findings()
         switch page {
         case .overview, .caches:
+            cacheSummary = nil
             start({ [inventory] in try inventory.caches() }) { result in
                 self.cacheSummary = CacheSection.sections(result.items)
                 self.findings = result
@@ -209,8 +216,7 @@ final class Model {
         case .simulators:
             start({ [resources] in try resources.simulators() }) { self.findings = $0 }
         case .history:
-            do { history = try journal.load() }
-            catch { message = error.localizedDescription }
+            start({ [journal] in try journal.load() }) { self.history = $0 }
         }
     }
 
@@ -246,7 +252,7 @@ final class Model {
         let shared = apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
         start({ [inventory] in try inventory.related(to: app, sharedID: shared) }) { result in
             self.findings = result
-            self.selected = Set(result.items.filter { $0.risk != .possible && $0.risk != .service }.map(\.id))
+            self.selected = [app.id]
         }
     }
 
@@ -284,42 +290,89 @@ final class Model {
     }
 
     func perform() {
-        guard !changing, !chosen.isEmpty else { return }
         let items = chosen
+        guard !changing, !items.isEmpty else { return }
         let app = current
+        completed = 0
+        batchCount = items.count
+        stopRequested = false
         changing = true
-        start({ [inventory] in
-            await Cleanup(inventory: inventory).perform(items, app: app, systemMove: WorkspaceTrash.move) {
+        let proceed: @Sendable (Int) async -> Bool = { [weak self] index in
+            guard let self else { return false }
+            return await self.updateProgress(index)
+        }
+        start({ [inventory, journal] in
+            do { try journal.prepare() }
+            catch { return Outcome(failure: "История недоступна. Операция отменена. \(error.localizedDescription)") }
+            var result = await Cleanup(inventory: inventory).perform(items, app: app, shouldProceed: proceed,
+                                                                   record: journal.record, systemMove: WorkspaceTrash.move) {
                 !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty
             }
+            if !result.receipts.isEmpty {
+                do { try journal.save(journal.load()) }
+                catch { result.failures.append("Ошибка сохранения истории. \(error.localizedDescription)") }
+            }
+            return result
         }) { outcome in
             self.changing = false
-            self.history.insert(contentsOf: outcome.receipts, at: 0)
-            self.saveHistory()
-            if !outcome.failures.isEmpty { self.message = outcome.failures.joined(separator: "\n") }
-            self.status = outcome.receipts.isEmpty ? nil : "Выполнено операций: \(outcome.receipts.count) из \(items.count)"
+            self.batchCount = 0
+            if !outcome.receipts.isEmpty {
+                self.history.insert(contentsOf: outcome.receipts, at: 0)
+                self.disk.markStale()
+            }
+            let summary = "Выполнено операций: \(outcome.receipts.count) из \(items.count)"
+            if !outcome.failures.isEmpty {
+                self.message = ([summary] + outcome.failures + [self.message].compactMap { $0 }).joined(separator: "\n")
+            }
+            self.status = self.stopRequested ? "Остановлено • " + summary : (outcome.receipts.isEmpty ? nil : summary)
             self.reload()
         }
     }
 
+    private func updateProgress(_ index: Int) -> Bool {
+        completed = index
+        return !stopRequested
+    }
+
     func restore(_ receipt: Receipt) {
+        guard !changing else { return }
         changing = true
-        start({
-            do { try Trash().restore(receipt); return "" }
-            catch { return error.localizedDescription }
-        }) { error in
+        start({ [journal] in
+            var moved = false
+            do {
+                var history = try journal.load()
+                guard let index = history.firstIndex(where: { $0.id == receipt.id }) else {
+                    throw HarborError("Запись больше недоступна.")
+                }
+                try Trash().restore(history[index])
+                moved = true
+                history[index].restored = true
+                try journal.save(history)
+                return (true, "")
+            } catch { return (moved, error.localizedDescription) }
+        }) { moved, error in
             self.changing = false
-            guard error.isEmpty else { self.message = error; return }
+            if !error.isEmpty { self.message = error }
+            guard moved else { return }
             if let index = self.history.firstIndex(where: { $0.id == receipt.id }) {
                 self.history[index].restored = true
-                self.saveHistory()
             }
+            self.disk.markStale()
+            self.volume = Volume.startup()
             self.status = "Восстановлено • " + receipt.title
         }
     }
 
-    func saveHistory() {
-        do { try journal.save(history) }
-        catch { message = "Ошибка записи истории. \(error.localizedDescription)" }
+    func eraseHistory() {
+        guard !changing else { return }
+        changing = true
+        start({ [journal] in
+            do { try journal.save([]); return "" }
+            catch { return error.localizedDescription }
+        }) { error in
+            self.changing = false
+            if error.isEmpty { self.history = [] }
+            else { self.message = error }
+        }
     }
 }

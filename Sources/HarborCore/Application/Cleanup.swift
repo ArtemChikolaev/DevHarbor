@@ -22,45 +22,33 @@ package struct Cleanup: Sendable {
     }
 
     package func perform(_ items: [Candidate], app: Application? = nil,
+                         shouldProceed: @Sendable (Int) async -> Bool = { _ in true },
+                         record: (@Sendable (Receipt) throws -> Void)? = nil,
                          systemMove: (@Sendable (URL, Identity) async throws -> URL)? = nil,
                          isRunning: @Sendable (Application) -> Bool = { _ in false }) async -> Outcome {
-        if let app {
-            guard (try? inventory.application(at: app.url)) == app else {
-                return Outcome(failure: "Пакет изменился. Повторите проверку.")
-            }
-            if items.contains(where: { $0.id != app.id }) {
-                guard let apps = try? inventory.applications(),
-                      !apps.contains(where: { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() })
-                else { return Outcome(failure: "Найдена другая копия приложения. Обновите список.") }
-            }
-        }
-        let services = items.filter { $0.risk == .service }
-        if !services.isEmpty {
-            guard let app, items.first?.id == app.id else {
-                return Outcome(failure: "Файл автозапуска можно убрать только вместе с приложением.")
-            }
-            let linked = Set(Installation.services(for: app, home: .homeDirectory).map(\.path))
-            guard services.allSatisfy({ linked.contains($0.id) }) else {
-                return Outcome(failure: "Список служб изменился. Обновите список.")
-            }
-        }
+        if let app, let failure = preflight(items, app: app) { return Outcome(failure: failure) }
         var outcome = Outcome()
         var openFiles: OpenFiles?
-        for item in items {
+        for (index, item) in items.enumerated() {
+            if !(await shouldProceed(index)) { break }
             do {
                 if let reason = item.blockedReason { throw HarborError(reason) }
                 if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
                 let destination: URL?
                 let identity: Identity?
                 if case .trash(let url, let key) = item.operation {
-                    if item.junk != nil || inventory.isCache(url) {
+                    if item.risk == .service {
+                        guard let app, Installation.linked(url, to: app) else {
+                            throw HarborError("Путь к службе изменился.")
+                        }
+                    } else if item.junk != nil || inventory.isCache(url) || (app != nil && item.id != app?.id) {
                         if openFiles == nil || (openFiles?.created.duration(to: .now) ?? .zero) > .seconds(3) {
                             openFiles = try OpenFiles()
                         }
                         if item.junk != nil {
                             try JunkFinder().revalidate(item, open: openFiles)
                         } else if let openFiles {
-                            try inventory.checkCache(item, at: url, open: openFiles)
+                            try inventory.checkContents(item, at: url, open: openFiles)
                         }
                     }
                     if let systemMove, item.id == app?.id || item.risk == .service {
@@ -74,8 +62,14 @@ package struct Cleanup: Sendable {
                     destination = nil
                     identity = nil
                 }
-                outcome.receipts.append(Receipt(id: UUID(), date: Date(), title: item.title, bytes: item.bytes,
-                                                original: item.url, trashed: destination, identity: identity))
+                let receipt = Receipt(id: UUID(), date: Date(), title: item.title, bytes: item.bytes,
+                                      original: item.url, trashed: destination, identity: identity)
+                outcome.receipts.append(receipt)
+                do { try record?(receipt) }
+                catch {
+                    outcome.failures.append("Операция выполнена, но запись истории прервана. \(error.localizedDescription)")
+                    break
+                }
             } catch {
                 outcome.failures.append("\(item.title) • \(error.localizedDescription)")
                 // Keep support files intact if moving the application itself failed.
@@ -83,5 +77,36 @@ package struct Cleanup: Sendable {
             }
         }
         return outcome
+    }
+
+    private func preflight(_ items: [Candidate], app: Application) -> String? {
+        guard (try? inventory.application(at: app.url)) == app else {
+            return "Пакет изменился. Повторите проверку."
+        }
+        let related = items.filter { $0.id != app.id }
+        guard !related.isEmpty else { return nil }
+        guard let apps = try? inventory.applications(),
+              !apps.contains(where: { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() })
+        else { return "Найдена другая копия приложения. Обновите список." }
+
+        // If a related item fails this check, leave the entire selection intact.
+        do {
+            let open = try OpenFiles()
+            for item in related {
+                guard let url = item.url, item.blockedReason == nil else { return "\(item.title) недоступен." }
+                if item.risk == .service {
+                    guard items.first?.id == app.id else {
+                        return "Файл автозапуска можно убрать только вместе с приложением."
+                    }
+                    guard case .trash(_, let key) = item.operation, try trash.identity(url) == key,
+                          inventory.linkedServices(app).contains(where: { $0.path == url.path }) else {
+                        return "Список служб изменился. Обновите список."
+                    }
+                } else {
+                    try inventory.checkContents(item, at: url, open: open)
+                }
+            }
+        } catch { return error.localizedDescription }
+        return nil
     }
 }

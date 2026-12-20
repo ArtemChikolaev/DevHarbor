@@ -19,6 +19,12 @@ final class DiskSession {
     private(set) var progress = 0
     private(set) var problem: String?
     private(set) var cancelled = false
+    private(set) var stale = false
+
+    func markStale() {
+        if scan != nil || busy { stale = true }
+        parents = parents.map { Parent(url: $0.url, scan: nil) }
+    }
     var largest = false
     var busy: Bool { job != nil }
     var canGoBack: Bool { !parents.isEmpty }
@@ -59,6 +65,7 @@ final class DiskSession {
         progress = 0
         largest = false
         cancelled = false
+        stale = false
         problem = nil
         scan = cached
         guard cached == nil else { return }

@@ -62,7 +62,7 @@ struct Overview: View {
                     }.frame(maxWidth: .infinity, minHeight: 268, alignment: .topLeading).panel(20)
                     VStack(alignment: .leading, spacing: 15) {
                         Text("Быстрый доступ").font(.title3.bold())
-                        shortcut(.applications, .indigo, "Удалить вместе с данными")
+                        shortcut(.applications, .indigo, "Выбрать связанные файлы")
                         Divider()
                         shortcut(.simulators, .teal, "Xcode и Android Studio")
                         Divider()

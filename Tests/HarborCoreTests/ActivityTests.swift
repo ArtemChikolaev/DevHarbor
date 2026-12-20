@@ -17,7 +17,9 @@ import Testing
     #expect(!device.isStaleDevice())
     device.activity = Activity(Date(), source: .launch)
     #expect(!device.isStaleDevice())
-    device.activity = Activity(Date(), source: .bootUnknown)
+    device.activity = Activity(Date(timeIntervalSinceNow: -99 * 86400), source: .bootUnknown)
+    #expect(!device.isStaleDevice())
+    device.activity = Activity(Date(timeIntervalSinceNow: -42 * 86400), source: .launch)
     #expect(device.isStaleDevice())
     device.missingRuntime = false
     #expect(!device.isStaleDevice())
@@ -47,5 +49,5 @@ import Testing
     let open = try FileHandle(forReadingFrom: expired)
     defer { try? open.close() }
     #expect(try box.inventory.caches().items.first { $0.id == expired.path }?.blockedReason != nil)
-    #expect(throws: HarborError.self) { try box.inventory.checkCache(target, at: expired, open: OpenFiles()) }
+    #expect(throws: HarborError.self) { try box.inventory.checkContents(target, at: expired, open: OpenFiles()) }
 }

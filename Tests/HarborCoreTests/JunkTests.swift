@@ -53,7 +53,8 @@ private extension Sandbox {
     for folder in ["projects/one/node_modules", "projects/two/build", "projects/three/.build",
                    "Library/Caches/Example", "Library/Caches/com.apple.Test",
                    "Library/Developer/Xcode/DerivedData/Example"] {
-        let file = try box.file(folder + "/blob")
+        let filename = folder.hasSuffix("node_modules") ? ".package-lock.json" : (folder.hasSuffix(".build") ? "build.db" : "blob")
+        let file = try box.file(folder + "/" + filename)
         try age(file, days: 40)
         try age(file.deletingLastPathComponent(), days: 40)
     }

@@ -40,6 +40,13 @@ package struct LocalCommands: CommandRunning {
         process.executableURL = URL(filePath: program)
         process.environment = env
         process.arguments = prefix + arguments
+        return try Self.output(process, timeout: .seconds(90))
+    }
+
+    static func output(_ process: Process, timeout: Duration = .seconds(10)) throws -> Data {
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let program = process.executableURL?.lastPathComponent ?? "CLI"
         process.standardInput = FileHandle.nullDevice
         // Separate files avoid pipe back-pressure and keep diagnostics out of JSON.
         let temp = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -55,7 +62,7 @@ package struct LocalCommands: CommandRunning {
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()
-        let deadline = ContinuousClock.now + .seconds(90)
+        let deadline = ContinuousClock.now + timeout
         while process.isRunning {
             if Task.isCancelled || ContinuousClock.now > deadline {
                 process.terminate()

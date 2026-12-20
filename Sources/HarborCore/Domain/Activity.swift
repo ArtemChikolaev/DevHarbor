@@ -51,8 +51,8 @@ package extension Candidate {
         case .simulator, .android:
             guard blockedReason == nil, let activity else { return false }
             let days = activity.days(at: now)
-            if activity.source == .launch && days < 30 { return false }
-            return missingRuntime || days > 90
+            guard activity.source == .launch else { return false }
+            return (missingRuntime && days >= 30) || days > 90
         default: return false
         }
     }

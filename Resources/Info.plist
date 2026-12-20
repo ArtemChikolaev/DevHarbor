@@ -8,15 +8,15 @@
     <key>CFBundleIconFile</key><string>DevHarbor</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0.1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSDocumentsFolderUsageDescription</key><string>Для подсчёта размера файлов в выбранной папке.</string>
-    <key>NSDesktopFolderUsageDescription</key><string>Для анализа размера файлов на Рабочем столе.</string>
-    <key>NSDownloadsFolderUsageDescription</key><string>Для анализа размера файлов в Загрузках.</string>
-    <key>NSRemovableVolumesUsageDescription</key><string>Для анализа выбранного диска.</string>
-    <key>NSNetworkVolumesUsageDescription</key><string>Для подсчёта размера выбранной сетевой папки.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Для анализа выбранных папок и переноса отмеченных сборок в Корзину после подтверждения.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Для анализа Рабочего стола и переноса выбранных сборок в Корзину после подтверждения.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Для поиска старых загрузок и переноса выбранных файлов в Корзину после подтверждения.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Для анализа выбранного диска и переноса отмеченных сборок в Корзину после подтверждения.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Для анализа выбранной сетевой папки и переноса отмеченных сборок в Корзину после подтверждения.</string>
 </dict>
 </plist>

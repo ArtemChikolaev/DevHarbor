@@ -60,10 +60,12 @@ struct FindingsView: View {
     @Bindable var model: Model
     @State private var expanded = Set<JunkKind>()
     @State private var cacheGroups = Set<String>()
-    private var items: [Candidate] { model.visibleResources }
     private var permanent: Bool { model.page == .docker || model.page == .simulators }
 
     var body: some View {
+        let items = model.visibleResources
+        let picked = items.filter { $0.blockedReason == nil && model.selected.contains($0.id) }
+        let total = picked.total
         VStack(spacing: 14) {
             if model.page == .junk {
                 HStack {
@@ -111,7 +113,14 @@ struct FindingsView: View {
                 if items.isEmpty {
                     Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: model.findings.items.isEmpty ? "Обновите список для новой проверки." : "Измените фильтры или запрос.")
                 } else {
-                    if model.page != .applications {
+                    if model.page == .applications, let app = model.current, items.count > 1 {
+                        HStack {
+                            Button("Только приложение") { model.selected = [app.id] }
+                            Button("С данными по ID") { model.selectVisible { $0.risk == .data || $0.risk == .cache } }
+                                .help("Включая документы и настройки. Совпадения по имени и автозапуск выбираются вручную.")
+                            Spacer()
+                        }
+                    } else if model.page != .applications {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
                             if items.total > 0 { Text("•  \(items.total.size)").foregroundStyle(.secondary) }
@@ -131,10 +140,11 @@ struct FindingsView: View {
                             if model.page == .simulators {
                                 Button("Выбрать устаревшие") { model.selectVisible { $0.isStaleDevice() } }
                                     .disabled(!items.contains { $0.isStaleDevice() })
-                                    .help("Без рантайма или старше 90 дней. Исключены блокировки, неизвестные даты и запуски за последние 30 дней.")
+                                    .help("Только при известной дате запуска. Без рантайма от 30 дней, остальные свыше 90 дней.")
                             }
-                            if permanent && model.age != .all && model.age != .unknown {
+                            if model.page == .docker && (model.age == .month || model.age == .old) {
                                 Button("Выбрать видимые") { model.selectVisible { _ in true } }
+                                    .help("Все видимые образы. Дата создания не отражает последнее использование.")
                             }
                             Button("Снять выбор") { model.selected = [] }.disabled(model.selected.isEmpty)
                         }
@@ -178,12 +188,12 @@ struct FindingsView: View {
                                 .font(.caption).foregroundStyle(permanent ? Color.orange : .secondary)
                         }
                         Spacer()
-                        if model.chosen.total > 0 { Text(model.chosen.total.size).font(.headline) }
+                        if total > 0 { Text(total.size).font(.headline) }
                         Button { model.confirmation = true } label: {
                             Label(model.actionTitle, systemImage: "trash")
                         }
                         .buttonStyle(.borderedProminent).controlSize(.large)
-                        .disabled(model.chosen.isEmpty)
+                        .disabled(picked.isEmpty)
                     }
                 }
             }
@@ -210,10 +220,14 @@ struct FindingsView: View {
                     Text(members.total.size).monospacedDigit()
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Button(count == members.count ? "Снять выбор" : "Выбрать все") {
-                if count == members.count { model.selected.subtract(ids) }
-                else { model.selected.formUnion(ids) }
-            }.frame(width: 108)
+            if group == .projects || group == .downloads {
+                Text("Вручную").foregroundStyle(.orange).frame(width: 108)
+            } else {
+                Button(count == members.count ? "Снять выбор" : "Выбрать все") {
+                    if count == members.count { model.selected.subtract(ids) }
+                    else { model.selected.formUnion(ids) }
+                }.frame(width: 108)
+            }
         }.frame(height: 64)
         if expanded.contains(group) {
             ForEach(members) { item in
@@ -245,7 +259,7 @@ struct FindingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                         if item.cacheGroup == nil {
-                            Text(item.subtitle).font(.callout).lineLimit(model.page == .caches ? 2 : 1)
+                            Text(item.subtitle).font(.callout).lineLimit(model.page == .caches || model.page == .applications ? 2 : 1)
                                 .truncationMode(.middle).foregroundStyle(.secondary)
                         }
                         if model.page != .applications {
@@ -269,9 +283,10 @@ struct FindingsView: View {
 struct Review: View {
     @Bindable var model: Model
     @Environment(\.dismiss) var dismiss
-    var permanent: Bool { model.chosen.first?.risk == .permanent }
 
     var body: some View {
+        let picked = model.chosen
+        let permanent = picked.first?.risk == .permanent
         VStack(alignment: .leading, spacing: 18) {
             Text(permanent ? "Удалить безвозвратно?" : "Переместить в Корзину?")
                 .font(.title.bold())
@@ -289,7 +304,7 @@ struct Review: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(model.chosen) { item in
+                    ForEach(picked) { item in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title).fontWeight(.semibold)
                             if item.junk == nil { Text(item.subtitle).font(.callout) }
@@ -302,7 +317,7 @@ struct Review: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }.frame(height: 205).panel()
             HStack {
-                Text("Выбрано: \(model.chosen.count)").foregroundStyle(.secondary)
+                Text("Выбрано: \(picked.count)").foregroundStyle(.secondary)
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(permanent ? "Удалить навсегда" : "В Корзину", role: .destructive) {
@@ -345,9 +360,9 @@ struct HistoryView: View {
                                 Spacer()
                                 Text(record.date.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary)
                                 if record.restored { Text("Восстановлено").foregroundStyle(.teal) }
-                                else if let file = record.trashed, record.original?.path.hasPrefix("/Library/") == true {
+                                else if let file = record.trashed, record.requiresFinder {
                                     Button("В Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-                                        .help("Восстановите файл автозапуска через Finder с правами администратора")
+                                        .help("Восстановите файл через Finder. Могут потребоваться права администратора")
                                 } else if record.trashed != nil {
                                     Button("Восстановить") { model.restore(record) }
                                 }
@@ -359,7 +374,7 @@ struct HistoryView: View {
             }
             .alert("Очистить всю историю?", isPresented: $model.clearHistory) {
                 Button("Отмена", role: .cancel) {}
-                Button("Очистить", role: .destructive) { model.history = []; model.saveHistory() }
+                Button("Очистить", role: .destructive) { model.eraseHistory() }
             } message: { Text("Файлы останутся в Корзине. Вернуть их можно будет через Finder.") }
         }
     }

@@ -8,13 +8,7 @@ enum Installation {
         let task = Process()
         task.executableURL = URL(filePath: "/usr/sbin/pkgutil")
         task.arguments = ["--file-info-plist", app.url.path]
-        let output = Pipe()
-        task.standardOutput = output
-        task.standardError = FileHandle.nullDevice
-        do { try task.run() } catch { return nil }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        guard task.terminationStatus == 0,
+        guard let data = try? LocalCommands.output(task),
               let receipt = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               receipt["path"] as? String == app.url.path, let entries = receipt["path-info"] as? [[String: Any]],
               entries.count == 1, let id = entries.first?["pkgid"] as? String,

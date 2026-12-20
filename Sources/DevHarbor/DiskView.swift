@@ -27,6 +27,10 @@ struct DiskView: View {
                     Text(root.shortPath).lineLimit(1).truncationMode(.middle).fontWeight(.medium)
                     Reveal(url: root)
                     Spacer()
+                    if model.disk.stale {
+                        Label("Данные устарели", systemImage: "clock.arrow.circlepath").foregroundStyle(.orange)
+                            .help("После очистки или возврата файлов нажмите «Обновить».")
+                    }
                     if let scan = model.disk.scan { Text(scan.bytes.size).font(.title2.bold()) }
                 }
             }
@@ -76,8 +80,13 @@ struct DiskView: View {
                         .help("Нет доступа к части файлов. Размер указан по доступным данным.")
                 }
             }
+            if model.age != .all && !entries.isEmpty {
+                Text("Под фильтром • \(entries.count) из \(model.disk.largest ? scan.largest.count : scan.children.count). Доли рассчитаны от всего каталога.")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
             if entries.isEmpty {
-                Placeholder(icon: "folder", title: "Нет доступных файлов")
+                Placeholder(icon: "folder", title: model.age == .all ? "Нет доступных файлов" :
+                    (model.disk.largest ? "В топ-50 нет файлов с таким сроком" : "Нет объектов с таким сроком"))
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {

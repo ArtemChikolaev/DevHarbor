@@ -31,7 +31,7 @@ package struct Trash: Recycling {
         guard !receipt.restored, let source = receipt.trashed, let target = receipt.original,
               target.isFileURL, target.path == target.standardizedFileURL.path,
               source.deletingLastPathComponent().path == home.appending(path: ".Trash").path,
-              Inventory.knownCache(target, home: home) || JunkFinder.canRestore(target, home: home) ||
+              Inventory.knownCache(target, home: home) || JunkFinder.canRestore(target, from: source, home: home) ||
               [home.appending(path: "Library"), home.appending(path: "Applications"), URL(filePath: "/Applications")]
                 .contains(where: { target.path.hasPrefix($0.path + "/") }),
               let expected = receipt.identity, try identity(source) == expected else {
@@ -46,21 +46,64 @@ package struct Trash: Recycling {
     }
 }
 
+package extension Receipt {
+    var requiresFinder: Bool {
+        guard let trashed else { return false }
+        return original?.path.hasPrefix("/Library/") == true ||
+            trashed.deletingLastPathComponent().path != URL.homeDirectory.appending(path: ".Trash").path
+    }
+}
+
 package struct Journal: Sendable {
     private let file: URL
+    private let pending: URL
 
     package init(directory: URL = URL.applicationSupportDirectory.appending(path: "DevHarbor")) {
         file = directory.appending(path: "history.json")
+        pending = directory.appending(path: "pending", directoryHint: .isDirectory)
+    }
+
+    private func pendingFiles() throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: pending, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+        } catch CocoaError.fileReadNoSuchFile { return [] }
     }
 
     package func load() throws -> [Receipt] {
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try JSONDecoder().decode([Receipt].self, from: Data(contentsOf: file))
+        var history: [Receipt]
+        do { history = try JSONDecoder().decode([Receipt].self, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { history = [] }
+        var ids = Set(history.map(\.id))
+        var recent: [Receipt] = []
+        for url in try pendingFiles() {
+            let item = try JSONDecoder().decode(Receipt.self, from: Data(contentsOf: url))
+            if ids.insert(item.id).inserted { recent.append(item) }
+        }
+        return recent.sorted { $0.date > $1.date } + history
+    }
+
+    package func prepare() throws {
+        _ = try load()
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
+        guard FileManager.default.isWritableFile(atPath: pending.path) else {
+            throw HarborError("Нет доступа к папке истории.")
+        }
+    }
+
+    // Each completed move survives a quit before the batch is consolidated.
+    package func record(_ receipt: Receipt) throws {
+        let path = pending.appending(component: receipt.id.uuidString + ".json")
+        try JSONEncoder().encode(receipt).write(to: path, options: .atomic)
     }
 
     package func save(_ history: [Receipt]) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
+        try prepare()
+        let files = try pendingFiles()
+        let ids = Set(history.map(\.id.uuidString))
         try JSONEncoder().encode(history).write(to: file, options: .atomic)
+        for url in files where history.isEmpty || ids.contains(url.deletingPathExtension().lastPathComponent) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 }

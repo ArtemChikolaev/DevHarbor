@@ -95,3 +95,37 @@ private struct FakeCLI: CommandRunning {
     try "path=/other\n".write(to: config, atomically: true, encoding: .utf8)
     #expect(try resources.simulators().items.isEmpty)
 }
+
+@Test func unavailableDoesNotImplyMissingRuntime() throws {
+    let mock = FakeCLI { tool, _ in
+        if tool == .android { return "" }
+        return """
+        {"devices":{"iOS-26-5":[
+        {"name":"Missing","state":"Shutdown","udid":"\(UUID())","isAvailable":false,"availabilityError":"runtime profile not found using System match policy"},
+        {"name":"Other","state":"Shutdown","udid":"\(UUID())","isAvailable":false,"availabilityError":"Incompatible device"}
+        ]}}
+        """
+    }
+    let items = try Resources(cli: mock).simulators().items
+    #expect(items.filter(\.missingRuntime).map(\.title) == ["Missing"])
+    #expect(items.filter { $0.blockedReason != nil }.map(\.title) == ["Other"])
+    #expect(!items.contains { $0.isStaleDevice() })
+}
+
+@Test func changedAVDConfigurationBlocksDelete() throws {
+    let box = try Sandbox()
+    let base = ".android/avd/"
+    try box.file(base + "Example.avd/bootcompleted.ini")
+    let file = try box.file(base + "Example.ini")
+    let config = "path=\(box.home.path)/\(base)Example.avd\n"
+    try config.write(to: file, atomically: true, encoding: .utf8)
+    let mock = FakeCLI { tool, args in
+        if tool == .simulator { return #"{"devices":{}}"# }
+        #expect(args == ["list", "avd", "-c"])
+        return "Example\n"
+    }
+    let engine = Resources(cli: mock, home: box.home)
+    let item = try #require(engine.simulators().items.first)
+    try config.write(to: file, atomically: true, encoding: .utf8)
+    #expect(throws: HarborError.self) { try engine.delete(item) }
+}

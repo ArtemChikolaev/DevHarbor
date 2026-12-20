@@ -87,6 +87,7 @@ package struct Candidate: Identifiable, Sendable {
     package var junk: JunkKind? = nil
     package var activity: Activity? = nil
     package var cacheGroup: String? = nil
+    var deviceFiles: [Identity] = []
     package var missingRuntime = false
     package var blockedReason: String? = nil
     package var url: URL? {

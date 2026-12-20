@@ -18,12 +18,7 @@ struct OpenFiles: Sendable {
         let task = Process()
         task.executableURL = URL(filePath: "/usr/sbin/lsof")
         task.arguments = ["-nP", "-a", "-u", String(getuid()), "-FDi"]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        try task.run()
-        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
+        let bytes = try LocalCommands.output(task)
         var device: UInt32?
         for line in String(decoding: bytes, as: UTF8.self).split(separator: "\n") {
             if line.hasPrefix("D0x") {
@@ -34,7 +29,7 @@ struct OpenFiles: Sendable {
                 device = nil
             }
         }
-        guard task.terminationStatus == 0, !keys.isEmpty else {
+        guard !keys.isEmpty else {
             throw HarborError("Не удалось определить открытые файлы. Повторите поиск позже.")
         }
     }

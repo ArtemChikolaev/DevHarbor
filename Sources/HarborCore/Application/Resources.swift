@@ -20,25 +20,29 @@ package struct Resources: Sendable {
             let dataPathSize: Int64?
             let isAvailable: Bool?
             let lastBootedAt: String?
+            let availabilityError: String?
         }
         let devices: [String: [Device]]
     }
 
-    private func apple() throws -> [Candidate] {
+    private func apple(matching id: UUID? = nil) throws -> [Candidate] {
         let data = try cli.run(.simulator, ["list", "devices", "-j"])
         let groups = try JSONDecoder().decode(Devices.self, from: data).devices
         return groups.flatMap { runtime, devices -> [Candidate] in
             let parts = (runtime.split(separator: ".").last.map(String.init) ?? runtime).split(separator: "-")
             let system = [String(parts.first ?? ""), parts.dropFirst().joined(separator: ".")].joined(separator: " ")
-            return devices.filter { $0.state == "Shutdown" }.map { device in
-                let state = device.isAvailable == false ? " • нет рантайма" : ""
+            return devices.filter { $0.state == "Shutdown" && (id == nil || id == $0.udid) }.map { device in
+                let missing = device.isAvailable == false &&
+                    device.availabilityError?.localizedCaseInsensitiveContains("runtime profile not found") == true
+                let state = missing ? " • нет рантайма" : (device.isAvailable == false ? " • недоступен" : "")
                 let folder = home.appending(path: "Library/Developer/CoreSimulator/Devices/\(device.udid.uuidString)/data")
                 let activity = device.lastBootedAt.flatMap(Self.timestamp).map { Activity($0, source: .launch) }
                     ?? Self.modified(folder).map { Activity($0, source: .bootUnknown) }
                 return Candidate(title: device.name, subtitle: system + state,
                                  icon: "iphone", bytes: device.dataPathSize,
                                  risk: .permanent, operation: .simulator(device.udid),
-                                 activity: activity, missingRuntime: device.isAvailable == false)
+                                 activity: activity, missingRuntime: missing,
+                                 blockedReason: device.isAvailable == false && !missing ? "Нет доступа" : nil)
             }
         }
     }
@@ -65,8 +69,8 @@ package struct Resources: Sendable {
             let ini = base.appending(path: name + ".ini")
             guard let config = try? String(contentsOf: ini, encoding: .utf8),
                   config.split(whereSeparator: \.isNewline).filter({ $0.hasPrefix("path=") }) == ["path=" + url.path],
-                  ini.resolvingSymlinksInPath().path == ini.path,
-                  url.resolvingSymlinksInPath().path == url.path,
+                  let configKey = try? Trash().identity(ini),
+                  let deviceKey = try? Trash().identity(url),
                   let files = try? FileManager.default.contentsOfDirectory(atPath: url.path) else {
                 result.notes.append("\(name) • нестандартный путь AVD или нет доступа.")
                 continue
@@ -82,7 +86,8 @@ package struct Resources: Sendable {
             result.items.append(Candidate(title: name, subtitle: "Android • AVD", icon: "smartphone",
                                           bytes: measure ? try meter.size(url).bytes : nil,
                                           risk: .permanent, operation: .android(name),
-                                          activity: activity, blockedReason: locked ? "Блокировка AVD" : nil))
+                                          activity: activity, deviceFiles: [deviceKey, configKey],
+                                          blockedReason: locked ? "Блокировка AVD" : nil))
         }
         return result
     }
@@ -138,12 +143,17 @@ package struct Resources: Sendable {
     func delete(_ item: Candidate) throws {
         switch item.operation {
         case .simulator(let uuid):
-            guard try apple().contains(where: { $0.operation == item.operation && $0.activity == item.activity && $0.missingRuntime == item.missingRuntime }) else {
+            guard try apple(matching: uuid).contains(where: {
+                $0.operation == item.operation && $0.activity == item.activity && $0.blockedReason == nil &&
+                    $0.missingRuntime == item.missingRuntime && $0.title == item.title && $0.bytes == item.bytes
+            }) else {
                 throw HarborError("Симулятор запущен или больше не доступен.")
             }
             _ = try cli.run(.simulator, ["delete", uuid.uuidString])
         case .android(let name):
-            guard try android(measure: false).items.contains(where: { $0.operation == item.operation && $0.activity == item.activity }) else {
+            guard try android(measure: false).items.contains(where: {
+                $0.operation == item.operation && $0.activity == item.activity && $0.deviceFiles == item.deviceFiles
+            }) else {
                 throw HarborError("AVD запущен или больше не доступен.")
             }
             _ = try cli.run(.android, ["delete", "avd", "-n", name])

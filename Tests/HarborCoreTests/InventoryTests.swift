@@ -182,6 +182,7 @@ final class Sandbox {
             throw CocoaError(.fileWriteNoPermission)
         })
     #expect(result.receipts.isEmpty && result.failures.count == 1)
+    #expect(result.failures.first?.contains(CocoaError(.fileWriteNoPermission).localizedDescription) == true)
     #expect(FileManager.default.fileExists(atPath: data.path))
 }
 

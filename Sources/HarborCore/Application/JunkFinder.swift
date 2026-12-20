@@ -140,28 +140,42 @@ package struct JunkFinder: Sendable {
         return ["tmp", "temp"].contains(url.pathExtension.lowercased()) || name.hasPrefix("tmp.")
     }
 
-    private static func isProjectOutput(_ url: URL) -> Bool {
+    private static func isProjectOutput(_ url: URL, movedTo: URL? = nil) -> Bool {
         let manifests: [String]
+        let markers: [String]
         switch url.lastPathComponent {
-        case "node_modules": manifests = ["package.json"]
-        case ".build": manifests = ["Package.swift"]
-        case "target": manifests = ["Cargo.toml", "pom.xml"]
-        case "build": manifests = ["build.gradle", "build.gradle.kts", "pubspec.yaml", "CMakeLists.txt"]
+        case "node_modules":
+            manifests = ["package.json"]
+            markers = [".package-lock.json", ".yarn-integrity", ".yarn-state.yml", ".modules.yaml", ".pnpm"]
+        case ".build":
+            manifests = ["Package.swift"]
+            markers = ["build.db", "debug.yaml", "release.yaml"]
+        case "target":
+            manifests = ["Cargo.toml", "pom.xml"]
+            markers = [".rustc_info.json", "maven-status", "maven-archiver"]
+        case "build":
+            manifests = ["build.gradle", "build.gradle.kts", "pubspec.yaml", "CMakeLists.txt"]
+            markers = ["CMakeCache.txt", "intermediates", "flutter_assets", "kotlin", "tmp/compileJava"]
         default: return false
         }
-        return manifests.contains { name in
+        guard markers.contains(where: { name in
+            var info = stat()
+            let path = (movedTo ?? url).appending(path: name)
+            return lstat(path.path, &info) == 0 && [S_IFDIR, S_IFREG].contains(info.st_mode & S_IFMT)
+        }) else { return false }
+        return manifests.contains(where: { name in
             var info = stat()
             let file = url.deletingLastPathComponent().appending(component: name)
             return lstat(file.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
-        }
+        }) && ProjectSafety.excludesTrackedFiles(url)
     }
 
-    static func canRestore(_ url: URL, home: URL) -> Bool {
+    static func canRestore(_ url: URL, from source: URL, home: URL) -> Bool {
         let parent = url.deletingLastPathComponent().path
         if ["/tmp", FileManager.default.temporaryDirectory.path].contains(parent) { return tempName(url) }
         let downloads = home.appending(path: "Downloads").path
         if url.path.hasPrefix(downloads + "/") { return true }
-        return isProjectOutput(url)
+        return isProjectOutput(url, movedTo: source)
     }
 
     func revalidate(_ item: Candidate, now: Date = Date(), open: OpenFiles? = nil) throws {

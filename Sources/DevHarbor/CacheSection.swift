@@ -20,8 +20,7 @@ struct CacheSection: Identifiable {
         let ages = items.compactMap { $0.activity?.days(at: now) }
         guard let minAge = ages.min(), let maxAge = ages.max() else { return "Дата неизвестна" }
         if minAge == maxAge { return first.activity.activityLabel }
-        let recent = minAge == 0 ? "сегодня" : "\(minAge) дн. назад"
-        return "Изменения • \(recent) — \(maxAge) дн. назад"
+        return "Последние изменения • от \(minAge) до \(maxAge) дн. назад"
     }
 }
 
@@ -36,11 +35,18 @@ struct CacheHeader: View {
         let selected = model.selected.intersection(selectable).count
         let all = selected == selectable.count && selected > 0
         HStack(spacing: 9) {
-            Toggle(group.title, isOn: Binding(get: { all }, set: { on in
-                if on { model.selected.formUnion(selectable) }
-                else { model.selected.subtract(selectable) }
-            })).labelsHidden().toggleStyle(.checkbox).disabled(selectable.isEmpty)
-                .help("Выбрать доступные объекты этой группы")
+            if selected > 0 && !all {
+                Button { model.selected.subtract(selectable) } label: {
+                    Image(systemName: "minus.square.fill").font(.system(size: 17)).foregroundStyle(Color.accentColor)
+                        .frame(width: 16)
+                }.buttonStyle(.plain).help("Частичный выбор. Снять отметки в этой группе")
+            } else {
+                Toggle(group.title, isOn: Binding(get: { all }, set: { on in
+                    if on { model.selected.formUnion(selectable) }
+                    else { model.selected.subtract(selectable) }
+                })).labelsHidden().toggleStyle(.checkbox).disabled(selectable.isEmpty)
+                    .help("Выбрать доступные объекты этой группы")
+            }
             Button {
                 if !expanded.insert(group.id).inserted { expanded.remove(group.id) }
             } label: {

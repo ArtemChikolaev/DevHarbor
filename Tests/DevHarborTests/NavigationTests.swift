@@ -12,7 +12,7 @@ import Testing
     model.analyze(dir, newRoot: true)
     #expect(model.busy)
     model.navigate(.history)
-    #expect(!model.busy)
+    #expect(model.disk.busy || model.disk.scan != nil)
     for _ in 0..<100 where model.disk.scan == nil {
         try await Task.sleep(for: .milliseconds(10))
     }
@@ -58,4 +58,26 @@ import Testing
     for _ in 0..<100 where session.busy { try await Task.sleep(for: .milliseconds(10)) }
     #expect(session.scan?.children.count == 1)
     #expect(session.root == root && !session.canGoBack)
+}
+
+@MainActor
+@Test func cleanupMarksExistingDiskSnapshotStaleUntilExplicitRefresh() async throws {
+    let model = Model()
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    model.analyze(root, newRoot: true)
+    for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    model.disk.markStale()
+    model.navigate(.history)
+    model.navigate(.disk)
+    #expect(model.disk.stale && model.disk.scan != nil && !model.busy)
+    model.reload()
+    #expect(!model.disk.stale && model.busy)
+    model.stop()
+    model.navigate(.caches)
+    model.stop()
+    #expect(model.cancelled && !model.busy)
+    model.navigate(.disk)
+    #expect(!model.cancelled && model.disk.cancelled)
 }

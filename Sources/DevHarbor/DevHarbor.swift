@@ -45,12 +45,20 @@ struct MainView: View {
                     }
                 }
                 Group {
-                    switch model.page {
-                    case .overview: Overview(model: model)
-                    case .disk: DiskView(model: model)
-                    case .applications: ApplicationsView(model: model)
-                    case .history: HistoryView(model: model)
-                    default: FindingsView(model: model)
+                    if model.cancelled {
+                        Placeholder(icon: "stop.circle", title: "Поиск отменён", detail: "Нажмите «Обновить», чтобы начать заново.")
+                    } else if model.page == .history && model.problem != nil {
+                        Placeholder(icon: "exclamationmark.triangle", title: "История недоступна", detail: model.problem ?? "")
+                    } else if model.page == .history && model.busy && !model.changing {
+                        ProgressView()
+                    } else {
+                        switch model.page {
+                        case .overview: Overview(model: model)
+                        case .disk: DiskView(model: model)
+                        case .applications: ApplicationsView(model: model)
+                        case .history: HistoryView(model: model)
+                        default: FindingsView(model: model)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -71,7 +79,17 @@ struct MainView: View {
         }
         .overlay {
             if model.changing {
-                ProgressView("Выполняем операцию…").padding(30)
+                VStack(spacing: 16) {
+                    if model.batchCount > 1 {
+                        ProgressView("Обработано \(model.completed) из \(model.batchCount)",
+                                     value: Double(model.completed), total: Double(model.batchCount)).frame(width: 240)
+                        Button(model.stopRequested ? "Останавливаем…" : "Остановить после текущего") {
+                            model.stopRequested = true
+                        }.disabled(model.stopRequested)
+                    } else {
+                        ProgressView("Выполняем операцию…")
+                    }
+                }.padding(30)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
@@ -145,7 +163,7 @@ struct MainView: View {
             if model.busy && !model.changing {
                 ProgressView().controlSize(.small)
                 Button("Отменить") { model.stop() }
-            } else if model.page != .history && (model.page != .disk || model.disk.root != nil) {
+            } else if model.page != .disk || model.disk.root != nil {
                 Button { model.reload() } label: {
                     Label("Обновить", systemImage: "arrow.clockwise")
                 }.keyboardShortcut("r").controlSize(.large)

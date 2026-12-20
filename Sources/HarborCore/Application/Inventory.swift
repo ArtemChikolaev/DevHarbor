@@ -131,9 +131,14 @@ package struct Inventory: Sendable {
         return result
     }
 
+    func linkedServices(_ app: Application) -> [URL] { Installation.services(for: app, home: home) }
+
     func isCache(_ url: URL) -> Bool { Self.knownCache(url, home: home) }
 
-    func checkCache(_ item: Candidate, at url: URL, open: OpenFiles) throws {
+    func checkContents(_ item: Candidate, at url: URL, open: OpenFiles) throws {
+        guard case .trash(_, let expected) = item.operation, try trash.identity(url) == expected else {
+            throw HarborError("Объект изменился. Обновите список.")
+        }
         let scan = try DiskScanner(checking: open).size(url)
         guard !scan.hasOpenFiles, !scan.mixedOwnership, !scan.containsRepository, scan.skipped == 0,
               scan.bytes == item.bytes, Activity.modified(scan.newestModification) == item.activity else {
@@ -236,9 +241,9 @@ package struct Inventory: Sendable {
                                       "folder.badge.questionmark", .possible))
                 }
             }
-            result = try collect(rules, includeEmpty: true)
+            result = try collect(rules, includeEmpty: true, open: OpenFiles())
         }
-        for file in Installation.services(for: app, home: home) {
+        for file in sharedID ? [] : linkedServices(app) {
             guard let key = try? trash.identity(file), let size = try? meter.size(file) else { continue }
             result.items.insert(Candidate(title: file.lastPathComponent, subtitle: "Служба может работать до перезагрузки",
                                           icon: "gearshape.2", bytes: size.bytes, risk: .service,

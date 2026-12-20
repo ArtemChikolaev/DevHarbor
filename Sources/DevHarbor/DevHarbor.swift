@@ -113,7 +113,7 @@ struct MainView: View {
             }.padding(.top, 37).padding(.bottom, 12).padding(.leading, 6)
             destinations([.overview, .disk, .junk, .applications])
             Text("РАЗРАБОТКА").sectionLabel()
-            destinations([.tools, .caches, .simulators, .docker])
+            destinations([.tools, .caches, .simulators, .android, .docker])
             Divider().padding(.vertical, 12).padding(.horizontal, 12)
             destinations([.history])
             Spacer()

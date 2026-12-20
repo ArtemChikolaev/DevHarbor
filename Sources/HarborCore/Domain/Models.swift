@@ -75,6 +75,7 @@ package enum Operation: Sendable, Equatable {
     case trash(URL, Identity)
     case simulator(UUID)
     case android(String)
+    case sdk(String)
     case image(String)
 }
 
@@ -100,6 +101,9 @@ package struct Candidate: Identifiable, Sendable {
     var deviceFiles: [Identity] = []
     package var missingRuntime = false
     package var blockedReason: String? = nil
+    var sdkVersion: String? = nil
+    package var snapshotBytes: Int64? = nil
+    package var dataBytes: Int64? = nil
     package var url: URL? {
         if case .trash(let url, _) = operation { return url }
         return nil
@@ -109,6 +113,7 @@ package struct Candidate: Identifiable, Sendable {
         case .trash(let url, _): return url.path
         case .simulator(let uuid): return uuid.uuidString
         case .android(let name): return "avd:" + name
+        case .sdk(let id): return "sdk:" + id
         case .image(let id): return id
         }
     }
@@ -144,4 +149,4 @@ package protocol CommandRunning: Sendable {
     func run(_ tool: Tool, _ arguments: [String]) throws -> Data
 }
 
-package enum Tool: Sendable { case simulator, android, docker }
+package enum Tool: Sendable { case simulator, android, sdk, docker }

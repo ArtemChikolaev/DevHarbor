@@ -15,9 +15,9 @@ package struct LocalCommands: CommandRunning {
         case .simulator:
             program = "/usr/bin/xcrun"
             prefix = ["simctl"]
-        case .android:
+        case .android, .sdk:
             let sdk = "\(home)/Library/Android/sdk"
-            program = "\(sdk)/cmdline-tools/latest/bin/avdmanager"
+            program = "\(sdk)/cmdline-tools/latest/bin/" + (tool == .sdk ? "sdkmanager" : "avdmanager")
             env["ANDROID_HOME"] = sdk
             let runtime = "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
             if fm.fileExists(atPath: runtime) { env["JAVA_HOME"] = runtime }

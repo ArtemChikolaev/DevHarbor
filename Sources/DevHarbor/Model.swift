@@ -8,7 +8,8 @@ enum Page: String, CaseIterable, Identifiable {
     case disk = "Анализ диска"
     case tools = "Инструменты"
     case caches = "Кэши и сборки"
-    case simulators = "Эмуляторы"
+    case simulators = "Симуляторы"
+    case android = "Android"
     case docker = "Docker"
     case applications = "Приложения"
     case history = "История"
@@ -22,6 +23,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .tools: "wrench.and.screwdriver.fill"
         case .caches: "hammer.fill"
         case .simulators: "iphone.gen3"
+        case .android: "smartphone"
         case .docker: "shippingbox.fill"
         case .applications: "square.stack.3d.up.fill"
         case .history: "clock.arrow.circlepath"
@@ -35,7 +37,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .tools: "Индексы, пакеты и артефакты сборок • закройте IDE и остановите сборки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
-        case .simulators: "Устаревшие • запуск более 90 дней назад или от 30 дней без рантайма"
+        case .android: "Виртуальные устройства и пакеты SDK • перед удалением завершите сборки"
+        case .simulators: "Устройства Apple • более 90 дней без запуска или от 30 дней без рантайма"
         case .docker: "По дате создания образа • слои могут использоваться совместно"
         case .applications: "Сторонние приложения и связанные файлы"
         case .history: "Восстановление доступно до очистки Корзины"
@@ -160,7 +163,7 @@ final class Model {
     var actionTitle: String {
         switch page {
         case .applications where current.map({ selected.contains($0.id) }) == true: "Удалить приложение…"
-        case .simulators, .docker: "Удалить…"
+        case .simulators, .android, .docker: "Удалить…"
         default: "В Корзину…"
         }
     }
@@ -170,7 +173,8 @@ final class Model {
             guard let current else { return "Очистка данных приложений" }
             let action = selected.contains(current.id) ? "Удаление приложения" : "Очистка данных"
             return "\(action) «\(current.name)»"
-        case .simulators: return "Удаление эмуляторов"
+        case .simulators: return "Удаление симуляторов Apple"
+        case .android: return "Удаление компонентов Android"
         case .docker: return "Удаление образов Docker"
         case .tools: return "Очистка инструментов разработки"
         case .caches: return "Очистка кэшей и сборок"
@@ -244,19 +248,19 @@ final class Model {
         findings = Findings()
         switch page {
         case .tools:
-            target.start({ [inventory] in try inventory.tools() }) { target.findings = $0 }
+            target.start({ [inventory] in try inventory.tools() }) { target.publish($0) }
         case .overview, .caches:
             cacheSummary = nil
             target.start({ [inventory] in try inventory.caches() }) { result in
-                self.cacheSummary = CacheSection.sections(result.items)
-                target.findings = result
+                target.publish(result)
+                self.cacheSummary = CacheSection.sections(target.findings.items)
             }
         case .junk:
             scannedDownloads = includeDownloads
             scannedProject = projectFolder
             target.start({ [includeDownloads, projectFolder] in
                 try JunkFinder().find(downloads: includeDownloads, project: projectFolder)
-            }) { target.findings = $0 }
+            }) { target.publish($0) }
         case .disk:
             disk.refresh()
         case .applications:
@@ -265,16 +269,18 @@ final class Model {
             let previous = current
             current = nil
             target.start({ [inventory] in try inventory.applications() }) { list in
-                self.apps = list
-                if let previous, let updated = list.first(where: { $0.id == previous.id }),
+                self.apps = list.filter { !target.removedIDs.contains($0.id) }
+                if let previous, let updated = self.apps.first(where: { $0.id == previous.id }),
                    self.page != .applications || self.filteredApps.contains(updated) {
                     self.inspect(updated)
                 }
             }
         case .docker:
-            target.start({ [resources] in try resources.docker() }) { target.findings = $0 }
+            target.start({ [resources] in try resources.docker() }) { target.publish($0) }
+        case .android:
+            target.start({ [resources] in try resources.android() }) { target.publish($0) }
         case .simulators:
-            target.start({ [resources] in try resources.simulators() }) { target.findings = $0 }
+            target.start({ [resources] in try resources.simulators() }) { target.publish($0) }
         case .history:
             target.start({ [journal] in
                 let records = try journal.loadForRestore()
@@ -329,8 +335,9 @@ final class Model {
         target.findings = Findings()
         let shared = apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
         target.start({ [inventory] in try inventory.related(to: app, sharedID: shared) }) { result in
-            self.related[app] = result
-            target.findings = result
+            guard self.inspected == app else { return }
+            target.publish(result)
+            self.related[app] = target.findings
             if self.page == .applications { self.selected = [app.id] }
         }
     }
@@ -420,12 +427,15 @@ final class Model {
         markSnapshotsStale()
         let removed = outcome.completedIDs
         for search in sessions.values {
-            search.findings.items.removeAll { removed.contains($0.id) }
+            search.remove(removed)
         }
         if cacheSummary != nil { cacheSummary = CacheSection.sections(session(for: .caches).findings.items) }
         apps.removeAll { removed.contains($0.id) }
         if let inspected, removed.contains(inspected.id) { self.inspected = nil }
-        related.removeAll()
+        for app in Array(related.keys) {
+            if removed.contains(app.id) { related[app] = nil }
+            else { related[app]?.items.removeAll { removed.contains($0.id) } }
+        }
         // A history read started before the operation could overwrite new receipts.
         let log = session(for: .history)
         if log.busy { log.stop() }

@@ -34,9 +34,9 @@ enum FindingRow: Identifiable {
                     rows.append(contentsOf: members.map { .item($0, nested: true) })
                 }
             }
-        case .tools, .caches:
+        case .tools, .android, .caches:
             for group in CacheSection.sections(items) {
-                if page == .tools {
+                if page == .tools || page == .android {
                     rows.append(.tool(group))
                     if foldedTools.contains(group.id) { continue }
                 } else if group.first.cacheGroup != nil {

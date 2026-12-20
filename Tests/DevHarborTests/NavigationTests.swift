@@ -158,3 +158,19 @@ import Testing
     #expect(disk.busy)
     disk.stop()
 }
+
+@MainActor
+@Test func completionOfBackgroundSearchCannotResurrectRemovedRows() async throws {
+    let search = SearchSession()
+    let item = Candidate(title: "Removed", subtitle: "", icon: "", bytes: 42, risk: .permanent,
+                         operation: .android("Example"))
+    var result = Findings()
+    result.items = [item]
+    search.start({ [result] in result }) { search.publish($0) }
+    search.remove([item.id])
+    for _ in 0..<100 where search.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(!search.busy && search.findings.items.isEmpty)
+    search.start({ [result] in result }) { search.publish($0) }
+    for _ in 0..<100 where search.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(search.findings.items.map(\.id) == [item.id])
+}

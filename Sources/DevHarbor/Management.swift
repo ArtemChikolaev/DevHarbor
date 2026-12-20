@@ -61,7 +61,7 @@ struct FindingsView: View {
     @State private var expanded = Set<JunkKind>()
     @State private var cacheGroups = Set<String>()
     @State private var foldedTools: Set<String> = ["VS Code · индексы C++"]
-    private var permanent: Bool { model.page == .docker || model.page == .simulators }
+    private var permanent: Bool { [Page.docker, .simulators, .android].contains(model.page) }
 
     var body: some View {
         let items = model.visibleResources
@@ -128,6 +128,9 @@ struct FindingsView: View {
                 if items.isEmpty {
                     Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: model.findings.items.isEmpty ? "Обновите список для новой проверки." : "Измените фильтры или запрос.")
                 } else {
+                    if model.page == .android {
+                        AndroidSummary(items: items)
+                    }
                     if model.page == .applications, let app = model.current, items.count > 1 {
                         HStack {
                             Button("Только приложение") { model.selected = [app.id] }
@@ -155,8 +158,8 @@ struct FindingsView: View {
                                 Button("Все кэши") { model.selectVisible { $0.risk == .cache } }
                                     .help("Все доступные кэши из этого списка, включая недавние")
                             }
-                            if model.page == .simulators {
-                                Button("Выбрать устаревшие") { model.selectVisible { $0.isStaleDevice() } }
+                            if model.page == .simulators || model.page == .android {
+                                Button(model.page == .android ? "AVD от 91 дня" : "Выбрать устаревшие") { model.selectVisible { $0.isStaleDevice() } }
                                     .disabled(!items.contains { $0.isStaleDevice() })
                                     .help("Только при известной дате запуска. Без рантайма от 30 дней, остальные свыше 90 дней.")
                             }
@@ -185,6 +188,8 @@ struct FindingsView: View {
                         .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
                     }
                     .listStyle(.plain).scrollContentBackground(.hidden)
+                    // Reset scroll geometry when filtering replaces the result set.
+                    .id(model.query)
                     .panel().id(model.current?.id ?? model.page.id)
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -231,7 +236,7 @@ struct FindingsView: View {
     private func toolHeader(_ group: CacheSection) -> some View {
         let folded = foldedTools.contains(group.id)
         return HStack(spacing: 10) {
-            safeToggle(group.items, tool: group.id)
+            if model.page == .tools { safeToggle(group.items, tool: group.id) }
             Button {
                 if !foldedTools.insert(group.id).inserted { foldedTools.remove(group.id) }
             } label: {
@@ -327,7 +332,14 @@ struct FindingsView: View {
                     Glyph(name: item.icon, color: color)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        if model.page == .tools {
+                        if model.page == .android {
+                            Text(item.subtitle).font(.callout).foregroundStyle(.secondary)
+                                .lineLimit(2).truncationMode(.middle)
+                            if let data = item.dataBytes {
+                                Text("Данные \(data.size) • Снимки \((item.snapshotBytes ?? 0).size)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else if model.page == .tools {
                             Text(item.subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Text(item.url?.shortPath ?? item.id).font(.caption).lineLimit(1)
                                 .truncationMode(.middle).foregroundStyle(.secondary)
@@ -367,6 +379,10 @@ struct Review: View {
                  ? "Штатная команда удалит выбранные ресурсы вместе с их данными. Отменить это действие нельзя."
                  : "Проверьте пути. Данные могут содержать документы, настройки и архивы. Место освободится после очистки Корзины.")
                 .fixedSize(horizontal: false, vertical: true)
+            if model.page == .android {
+                Text("При удалении AVD исчезнут его данные и снимки. Удалённые пакеты SDK могут понадобиться для сборки проектов.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if picked.contains(where: { $0.junk == .caches && $0.risk == .review }) {
                 Text("Выбраны кэши с неизвестным содержимым. Проверьте их в Finder перед переносом.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)

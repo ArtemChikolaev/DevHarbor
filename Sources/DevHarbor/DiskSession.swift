@@ -7,6 +7,7 @@ final class DiskSession {
     private let scanner: any Measuring
     private var parents: [URL] = []
     private var snapshots: [URL: Scan] = [:]
+    private var staleFolders = Set<URL>()
     private var job: Task<Void, Never>?
     private var generation = 0
 
@@ -19,7 +20,7 @@ final class DiskSession {
 
     func markStale() {
         if scan != nil || busy { stale = true }
-        snapshots.removeAll()
+        staleFolders.formUnion(snapshots.keys)
     }
     var largest = false
     var busy: Bool { job != nil }
@@ -45,6 +46,7 @@ final class DiskSession {
     func refresh() {
         guard let root else { return }
         snapshots.removeAll()
+        staleFolders.removeAll()
         begin(root)
     }
 
@@ -61,7 +63,7 @@ final class DiskSession {
         progress = 0
         largest = false
         cancelled = false
-        stale = false
+        stale = staleFolders.contains(url)
         problem = nil
         scan = snapshots[url]
         guard scan == nil else { return }

@@ -10,6 +10,19 @@ final class SearchSession {
     var query = ""
     var age = AgeFilter.all
     var stale = false
+    // A background search may have enumerated a file just before another tab removed it.
+    private(set) var removedIDs = Set<String>()
+
+    func remove(_ ids: Set<String>) {
+        if busy { removedIDs.formUnion(ids) }
+        findings.items.removeAll { ids.contains($0.id) }
+    }
+
+    func publish(_ result: Findings) {
+        findings = result
+        if !removedIDs.isEmpty { findings.items.removeAll { removedIDs.contains($0.id) } }
+    }
+
     private(set) var started = false
     private(set) var cancelled = false
     private(set) var problem: String?
@@ -26,6 +39,7 @@ final class SearchSession {
     func start<T: Sendable>(_ operation: @Sendable @escaping () async throws -> T,
                             finish: @escaping (T) -> Void) {
         stop(cancelled: false)
+        removedIDs.removeAll()
         started = true
         work = Task {
             guard !Task.isCancelled else { return }

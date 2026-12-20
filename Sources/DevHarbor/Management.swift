@@ -7,7 +7,7 @@ struct ApplicationsView: View {
     var body: some View {
         HStack(spacing: 16) {
             VStack(spacing: 12) {
-                    TextField("Поиск по имени или ID", text: $model.query)
+                TextField("Поиск по имени или ID", text: $model.query)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
                         .onChange(of: model.query) {
                             if let current = model.current, !model.filteredApps.contains(current) {
@@ -60,16 +60,28 @@ struct ApplicationsView: View {
 
 struct FindingsView: View {
     @Bindable var model: Model
-    private var items: [Candidate] {
-        guard permanent, !model.query.isEmpty else { return model.findings.items }
-        return model.findings.items.filter {
-            [$0.title, $0.subtitle, $0.id].contains { $0.localizedCaseInsensitiveContains(model.query) }
-        }
-    }
+    @State private var expanded = Set<JunkKind>()
+    private var items: [Candidate] { permanent ? model.visibleResources : model.findings.items }
     private var permanent: Bool { model.page == .docker || model.page == .simulators }
 
     var body: some View {
         VStack(spacing: 14) {
+            if model.page == .junk {
+                HStack {
+                    Toggle("Включить Загрузки", isOn: $model.includeDownloads)
+                        .onChange(of: model.includeDownloads) { model.reload() }
+                    Spacer()
+                    if let project = model.projectFolder {
+                        Text(project.lastPathComponent).lineLimit(1).help(project.path)
+                        Button { model.projectFolder = nil; model.reload() } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }.buttonStyle(.borderless).help("Исключить проекты")
+                    }
+                    Button(model.projectFolder == nil ? "Добавить проекты…" : "Сменить папку…") {
+                        model.chooseProjects()
+                    }
+                }
+            }
             if let issue = model.problem {
                 Placeholder(icon: "exclamationmark.triangle", title: "Список недоступен", detail: issue)
             } else if model.busy {
@@ -100,6 +112,11 @@ struct FindingsView: View {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
                             if items.total > 0 { Text("•  \(items.total.size)").foregroundStyle(.secondary) }
                             Spacer()
+                            if model.page == .junk {
+                                Button("Выбрать временные и логи") {
+                                    model.selected = Set(items.filter { $0.risk == .disposable }.map(\.id))
+                                }.help("Только старые временные файлы, журналы и отчёты о сбоях")
+                            }
                             if model.page == .caches {
                                 Button("Выбрать только кэши") {
                                     model.selected = Set(items.filter { $0.risk == .cache }.map(\.id))
@@ -111,37 +128,78 @@ struct FindingsView: View {
                     let visible = items
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(visible) { item in
-                                row(item)
-                                if item.id != visible.last?.id { Divider() }
+                            if model.page == .junk {
+                                ForEach(JunkKind.allCases, id: \.self) { group in
+                                    let members = visible.filter { $0.junk == group }
+                                    if !members.isEmpty { category(group, members) }
+                                }
+                            } else {
+                                ForEach(visible) { item in
+                                    row(item)
+                                    if item.id != visible.last?.id { Divider() }
+                                }
                             }
                         }.padding(.horizontal, 14)
                     }.panel().id(model.current?.id)
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Выбрано: \(model.selected.count)").font(.headline)
-                            if permanent && !model.query.isEmpty && !model.selected.isEmpty {
-                                Text("Включая выбор вне фильтра").font(.caption)
-                            }
+
                             Text(permanent ? "Без возможности восстановления" : "С возможностью возврата из Корзины")
                                 .font(.caption).foregroundStyle(permanent ? Color.orange : .secondary)
                         }
                         Spacer()
                         if model.chosen.total > 0 { Text(model.chosen.total.size).font(.headline) }
-                        Button("Проверить…") { model.confirmation = true }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                            .disabled(model.chosen.isEmpty)
+                        Button { model.confirmation = true } label: {
+                            Label(model.actionTitle, systemImage: "trash")
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(model.chosen.isEmpty)
                     }
                 }
             }
         }
     }
 
+    @ViewBuilder private func category(_ group: JunkKind, _ members: [Candidate]) -> some View {
+        let ids = Set(members.map(\.id))
+        let count = model.selected.intersection(ids).count
+        HStack {
+            Button {
+                if !expanded.insert(group).inserted { expanded.remove(group) }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: expanded.contains(group) ? "chevron.down" : "chevron.right")
+                        .frame(width: 14).foregroundStyle(.secondary)
+                    Glyph(name: members[0].icon, color: members[0].risk == .disposable ? .teal : .orange)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(group.rawValue).fontWeight(.semibold)
+                        Text("Старше \(group.days) дн. • выбрано \(count) из \(members.count)")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(members.total.size).monospacedDigit()
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            Button(count == members.count ? "Снять выбор" : "Выбрать все") {
+                if count == members.count { model.selected.subtract(ids) }
+                else { model.selected.formUnion(ids) }
+            }.frame(width: 108)
+        }.frame(height: 64)
+        if expanded.contains(group) {
+            ForEach(members) { item in
+                Divider()
+                row(item).padding(.leading, 14)
+            }
+        }
+        Divider()
+    }
+
     private func row(_ item: Candidate) -> some View {
         let color: Color = switch item.risk {
-        case .cache: .teal
+        case .cache, .disposable: .teal
         case .data: .indigo
-        case .possible: .orange
+        case .possible, .review: .orange
         case .permanent: .orange
         }
         return HStack(spacing: 9) {
@@ -185,6 +243,7 @@ struct Review: View {
                     ForEach(model.chosen) { item in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title).fontWeight(.semibold)
+                            if item.risk == .permanent { Text(item.subtitle).font(.callout) }
                             Text(item.url?.shortPath ?? item.id).foregroundStyle(.secondary).textSelection(.enabled)
                             if item.risk == .possible { Text("Совпадение только по имени").foregroundStyle(.orange) }
                         }

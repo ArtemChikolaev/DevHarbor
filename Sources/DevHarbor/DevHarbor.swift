@@ -93,7 +93,7 @@ struct MainView: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
                 Text("DevHarbor").font(.system(size: 19, weight: .bold, design: .rounded))
             }.padding(.top, 43).padding(.bottom, 20).padding(.leading, 6)
-            destinations([.overview, .disk, .applications])
+            destinations([.overview, .disk, .junk, .applications])
             Text("РАЗРАБОТКА").sectionLabel()
             destinations([.caches, .simulators, .docker])
             Divider().padding(.vertical, 12).padding(.horizontal, 12)

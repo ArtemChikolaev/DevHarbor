@@ -18,6 +18,9 @@ package struct Scan: Sendable {
     package var bytes: Int64 = 0
     package var count = 0
     package var skipped = 0
+    var newestModification: Int = 0
+    var mixedOwnership = false
+    var containsRepository = false
 }
 
 package typealias ProgressSink = @Sendable (Int) -> Void
@@ -48,6 +51,8 @@ package struct Application: Sendable, Identifiable, Hashable {
 }
 
 package enum Risk: String, Sendable {
+    case disposable = "Устарело"
+    case review = "Вручную"
     case cache = "Кэш"
     case data = "Данные"
     case possible = "По имени"
@@ -68,6 +73,7 @@ package struct Candidate: Identifiable, Sendable {
     package let bytes: Int64?
     package let risk: Risk
     package let operation: Operation
+    package var junk: JunkKind? = nil
     package var url: URL? {
         if case .trash(let url, _) = operation { return url }
         return nil

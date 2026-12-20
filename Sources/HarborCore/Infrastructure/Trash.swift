@@ -31,7 +31,7 @@ package struct Trash: Recycling {
         guard !receipt.restored, let source = receipt.trashed, let target = receipt.original,
               target.isFileURL, target.path == target.standardizedFileURL.path,
               source.deletingLastPathComponent().path == home.appending(path: ".Trash").path,
-              Inventory.knownCache(target, home: home) ||
+              Inventory.knownCache(target, home: home) || JunkFinder.canRestore(target, home: home) ||
               [home.appending(path: "Library"), home.appending(path: "Applications"), URL(filePath: "/Applications")]
                 .contains(where: { target.path.hasPrefix($0.path + "/") }),
               let expected = receipt.identity, try identity(source) == expected else {

@@ -34,12 +34,19 @@ package struct Cleanup: Sendable {
             }
         }
         var outcome = Outcome()
+        var openFiles: OpenFiles?
         for item in items {
             do {
                 if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
                 let destination: URL?
                 let identity: Identity?
                 if case .trash(let url, let key) = item.operation {
+                    if item.junk != nil {
+                        if openFiles == nil || (openFiles?.created.duration(to: .now) ?? .zero) > .seconds(3) {
+                            openFiles = try OpenFiles()
+                        }
+                        try JunkFinder().revalidate(item, open: openFiles)
+                    }
                     destination = try trash.move(url, expected: key)
                     identity = key
                 } else {

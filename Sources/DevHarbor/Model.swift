@@ -4,6 +4,7 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     case overview = "Обзор"
+    case junk = "Найти мусор"
     case disk = "Анализ диска"
     case caches = "Кэши и сборки"
     case simulators = "Эмуляторы"
@@ -15,6 +16,7 @@ enum Page: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .overview: "square.grid.2x2.fill"
+        case .junk: "sparkles"
         case .disk: "chart.pie.fill"
         case .caches: "hammer.fill"
         case .simulators: "iphone.gen3"
@@ -27,6 +29,7 @@ enum Page: String, CaseIterable, Identifiable {
     var caption: String {
         switch self {
         case .overview: "Хранилище Mac и инструменты очистки"
+        case .junk: "Временные файлы, старые журналы, кэши и следы сборок"
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
         case .simulators: "Выключенные устройства Xcode и Android Studio"
@@ -54,12 +57,33 @@ extension Collection where Element == Candidate {
 @MainActor @Observable
 final class Model {
     var page: Page = .overview
+    var includeDownloads = false
+    var projectFolder: URL?
     var volume = Volume.startup()
     var findings = Findings()
     var cacheSummary: [Candidate]?
     var apps: [Application] = []
     var current: Application?
-    var query = ""
+    var query = "" {
+        didSet {
+            if page == .simulators || page == .docker {
+                selected.formIntersection(visibleResources.map(\.id))
+            }
+        }
+    }
+    var visibleResources: [Candidate] {
+        guard !query.isEmpty else { return findings.items }
+        return findings.items.filter {
+            [$0.title, $0.subtitle, $0.id].contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+    var actionTitle: String {
+        switch page {
+        case .applications where current.map({ selected.contains($0.id) }) == true: "Удалить приложение…"
+        case .simulators, .docker: "Удалить…"
+        default: "В Корзину…"
+        }
+    }
     var selected = Set<String>()
     var history: [Receipt] = []
     let disk = DiskSession()
@@ -146,6 +170,10 @@ final class Model {
                 self.cacheSummary = result.items
                 self.findings = result
             }
+        case .junk:
+            start({ [includeDownloads, projectFolder] in
+                try JunkFinder().find(downloads: includeDownloads, project: projectFolder)
+            }) { self.findings = $0 }
         case .disk:
             disk.refresh()
         case .applications:
@@ -169,6 +197,17 @@ final class Model {
         guard !changing else { return }
         if page != .disk { navigate(.disk) }
         disk.analyze(url, newRoot: newRoot)
+    }
+
+    func chooseProjects() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Добавить папку проектов"
+        if panel.runModal() == .OK, let url = panel.url {
+            projectFolder = url
+            reload()
+        }
     }
 
     func chooseFolder() {

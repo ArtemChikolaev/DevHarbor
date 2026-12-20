@@ -4,7 +4,9 @@ import Foundation
 /// fts_number belongs to the caller. Accumulate sizes on the way back up,
 /// retaining only the first level and the largest files of the whole subtree.
 package struct DiskScanner: Measuring {
-    package init() {}
+    private let open: OpenFiles?
+    package init() { open = nil }
+    init(excluding open: OpenFiles) { self.open = open }
 
     package func measure(_ root: URL, details: Bool = true, progress: ProgressSink = { _ in }) throws -> Scan {
         try Task.checkCancellation()
@@ -17,6 +19,7 @@ package struct DiskScanner: Measuring {
         defer { fts_close(tree) }
 
         var scan = Scan()
+        let owner = getuid()
         var links = Set<ino_t>()
         var threshold: Int64 = 0
         while let node = fts_read(tree) {
@@ -38,6 +41,14 @@ package struct DiskScanner: Measuring {
             }
             let folder = kind == FTS_DP
             let info = item.fts_statp.pointee
+            if let open {
+                if open.contains(info) { scan.skipped += 1 }
+                scan.newestModification = max(scan.newestModification, info.st_mtimespec.tv_sec)
+                if info.st_uid != owner { scan.mixedOwnership = true }
+                if item.fts_namelen == 4 && String(cString: item.fts_path).hasSuffix("/.git") {
+                    scan.containsRepository = true
+                }
+            }
             if !folder && info.st_nlink > 1 && !links.insert(info.st_ino).inserted { continue }
             let bytes = folder ? Int64(item.fts_number) : info.st_blocks * 512
             if item.fts_level == 0 {

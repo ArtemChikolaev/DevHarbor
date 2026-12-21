@@ -72,12 +72,14 @@ package struct Cleanup: Sendable {
                         try inventory.verifyLeftover(item, owner: owner, history: journal.loadForRestore())
                     } else if item.id == app?.id {
                         let scan = try DiskScanner().size(url)
-                        guard scan.skipped == 0, !scan.containsDockerDisk, scan.bytes == item.bytes else {
+                        guard scan.skipped == 0, !scan.containsDockerDisk, scan.bytes == item.bytes,
+                              scan.revision == item.revision else {
                             throw HarborError("Содержимое приложения изменилось или защищено. Обновите список.")
                         }
                     } else if item.risk == .service {
-                        guard let app, Installation.linked(url, to: app) else {
-                            throw HarborError("Путь к службе изменился.")
+                        guard let app, Installation.linked(url, to: app),
+                              try DiskScanner().size(url).revision == item.revision else {
+                            throw HarborError("Служба изменилась. Обновите список.")
                         }
                     } else if item.junk != nil || inventory.isCache(url) || (app != nil && item.id != app?.id) {
                         if openFiles == nil || (openFiles?.created.duration(to: .now) ?? .zero) > .seconds(3) {
@@ -89,6 +91,8 @@ package struct Cleanup: Sendable {
                             try inventory.checkContents(item, at: url, open: openFiles)
                         }
                     }
+                    // A large bundle can take seconds to remeasure after the first check.
+                    if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
                     attempted = true
                     if let systemMove, item.id == app?.id || item.risk == .service {
                         destination = try await systemMove(url, key)
@@ -143,6 +147,7 @@ package struct Cleanup: Sendable {
                         return "Файл автозапуска можно убрать только вместе с приложением."
                     }
                     guard case .trash(_, let key) = item.operation, try trash.identity(url) == key,
+                          try DiskScanner().size(url).revision == item.revision,
                           inventory.linkedServices(app).contains(where: { $0.path == url.path }) else {
                         return "Список служб изменился. Обновите список."
                     }

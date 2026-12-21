@@ -21,8 +21,10 @@ package struct Scan: Sendable {
     package var bytes: Int64 = 0
     package var count = 0
     package var skipped = 0
+    package var skippedPaths: [String] = []
     package var duplicateClones = 0
     var newestModification: Int = 0
+    var revision = TreeRevision()
     var hasOpenFiles = false
     var mixedOwnership = false
     var containsRepository = false
@@ -35,6 +37,26 @@ package struct Scan: Sendable {
         if hasOpenFiles { return "Используется" }
         if mixedOwnership || containsRepository { return "Есть чужие файлы или Git" }
         return nil
+    }
+}
+
+/// Same-process change detector for cleanup previews. Directory enumeration order can
+/// vary between scans, so combine individual metadata hashes without retaining paths.
+struct TreeRevision: Sendable, Equatable {
+    private var count = 0
+    private var sum = 0
+
+    mutating func include(_ info: stat) {
+        var hash = Hasher()
+        hash.combine(info.st_dev)
+        hash.combine(info.st_ino)
+        hash.combine(info.st_size)
+        hash.combine(info.st_mtimespec.tv_sec)
+        hash.combine(info.st_mtimespec.tv_nsec)
+        hash.combine(info.st_ctimespec.tv_sec)
+        hash.combine(info.st_ctimespec.tv_nsec)
+        sum &+= hash.finalize()
+        count += 1
     }
 }
 
@@ -152,6 +174,7 @@ package struct Candidate: Identifiable, Sendable {
     package var dockerInfo: DockerImageInfo?
     package var sdkUsers: [String] = []
     package var imagePaths: [String] = []
+    var revision = TreeRevision()
     package var url: URL? {
         if case .trash(let url, _) = operation { return url }
         return nil

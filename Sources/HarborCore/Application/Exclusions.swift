@@ -1,5 +1,14 @@
 import Foundation
 
+/// Scanning the data volume exposes the same files under a longer path.
+/// Only use this spelling for comparisons, never as the target of an operation.
+package func comparisonPath(_ path: String) -> String {
+    let prefix = "/System/Volumes/Data"
+    if path == prefix { return "/" }
+    if path.hasPrefix(prefix + "/") { return String(path.dropFirst(prefix.count)) }
+    return path
+}
+
 package enum Exclusion: Codable, Hashable, Sendable {
     case path(String)
     case resource(String)
@@ -47,11 +56,11 @@ package struct ExclusionPolicy: Sendable {
     package init(_ rules: [Exclusion]) {
         for rule in rules {
             switch rule {
-            case .path(let path): paths.insert(path.lowercased())
+            case .path(let path): paths.insert(comparisonPath(path).lowercased())
             case .resource(let id): resources.insert(id)
             case .application(let id, let files):
                 bundles.insert(id.lowercased())
-                paths.formUnion(files.map { $0.lowercased() })
+                paths.formUnion(files.map { comparisonPath($0).lowercased() })
             case .category(let name): categories.insert(name)
             }
         }
@@ -65,7 +74,7 @@ package struct ExclusionPolicy: Sendable {
     }
 
     private func matches(_ url: URL) -> Bool {
-        let path = url.path.lowercased()
+        let path = comparisonPath(url.path).lowercased()
         if paths.contains("/") || ancestors.contains(path) { return true }
         var part = path[...]
         while let slash = part.lastIndex(of: "/") {

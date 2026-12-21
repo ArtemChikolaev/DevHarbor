@@ -16,6 +16,9 @@ private func candidate(_ url: URL) throws -> Candidate {
     #expect(policy.excludes(parent))
     #expect(policy.excludes(nested))
     #expect(!policy.excludes(unrelated))
+    let volumeRule = ExclusionPolicy([.path("/System/Volumes/Data" + nested.id)])
+    #expect(volumeRule.excludes(nested) && volumeRule.excludes(parent))
+    #expect(!volumeRule.excludes(unrelated))
     #expect(ExclusionPolicy([.category(JunkKind.logs.rawValue)]).excludes(nested))
 }
 

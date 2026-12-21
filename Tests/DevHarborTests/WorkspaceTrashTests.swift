@@ -37,3 +37,16 @@ import Testing
                                       finder: { $0 })
     }
 }
+
+@Test func workspaceMustActuallyMoveBundleBeforeRemovingSupportFiles() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "Demo.app")
+    try Data([1]).write(to: source)
+    let key = try Trash().identity(source)
+    await #expect(throws: HarborError.self) {
+        try await WorkspaceTrash.move(source, expected: key, recycle: { $0 },
+                                      finder: { _ in Issue.record("Unexpected retry"); return source })
+    }
+}

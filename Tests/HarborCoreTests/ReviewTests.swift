@@ -213,3 +213,34 @@ private struct StagedTrash: Recycling {
     #expect(result.completedIDs == [item.id] && result.receipts.count == 1)
     #expect(!FileManager.default.fileExists(atPath: file.path))
 }
+
+@Test func changedBundleWithSameAllocationStopsEntireUninstall() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Audit"))
+    let file = try box.file("Applications/Audit.app/Contents/Resources/item", size: 1024)
+    let cache = try box.file("Library/Caches/example.notes/Cache.db")
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    try #require(items.count == 2 && items.allSatisfy { $0.blockedReason == nil })
+    try Data(repeating: 88, count: 1100).write(to: file)
+    #expect(try DiskScanner().size(app.url).bytes == items.first?.bytes)
+    let outcome = await Cleanup(trash: StagedTrash(box: box.home), inventory: box.inventory).perform(items, app: app)
+    #expect(outcome.receipts.isEmpty && outcome.failures.count == 1)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    #expect(FileManager.default.fileExists(atPath: cache.path))
+}
+
+@Test func changedNestedCacheWithSameTimestampIsRejectedAcrossScans() throws {
+    let box = try Sandbox()
+    let child = try box.file("Library/Caches/pip/sub/item")
+    let finder = JunkFinder(home: box.home, temporary: [])
+    let junk = try #require(finder.find(downloads: false, project: nil).items.first)
+    let cache = try #require(box.inventory.caches().items.first)
+    let open = try OpenFiles()
+    try finder.revalidate(junk, open: open)
+    try box.inventory.checkContents(cache, at: #require(cache.url), open: open)
+    let original = try child.resourceValues(forKeys: [.contentModificationDateKey])
+    try Data(repeating: 2, count: 8192).write(to: child)
+    try FileManager.default.setAttributes([.modificationDate: try #require(original.contentModificationDate)], ofItemAtPath: child.path)
+    #expect(throws: HarborError.self) { try finder.revalidate(junk, open: open) }
+    #expect(throws: HarborError.self) { try box.inventory.checkContents(cache, at: child.deletingLastPathComponent().deletingLastPathComponent(), open: open) }
+}

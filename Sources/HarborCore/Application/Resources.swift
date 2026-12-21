@@ -249,8 +249,7 @@ package struct Resources: Sendable {
                 throw HarborError("Не удалось подтвердить удаление AVD. Проверьте Android Studio и обновите список.")
             }
         case .sdk(let id):
-            willDelete()
-            try sdk.uninstall(item, id: id)
+            try sdk.uninstall(item, id: id, willDelete: willDelete)
         case .image(let id):
             guard item.blockedReason == nil, try docker(summary: false).items.contains(where: {
                 $0.operation == item.operation && $0.title == item.title && $0.blockedReason == nil

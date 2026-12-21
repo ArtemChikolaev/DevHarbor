@@ -38,6 +38,7 @@ package struct DiskScanner: Measuring {
             let item = node.pointee
             let kind = Int32(item.fts_info)
             if kind == FTS_D {
+                if item.fts_level <= 2 { try Task.checkCancellation() }
                 node.pointee.fts_number = 0
                 let depth = Int(item.fts_level)
                 if latest.count <= depth { latest.append(0) }
@@ -51,19 +52,27 @@ package struct DiskScanner: Measuring {
             }
             guard kind == FTS_F || kind == FTS_DP else {
                 if item.fts_level == 0 { throw HarborError("Нет доступа к \(root.path) или путь изменился.") }
-                if captureDevice || [FTS_DNR, FTS_ERR, FTS_NS, FTS_DC].contains(kind) { scan.skipped += 1 }
+                if captureDevice || [FTS_DNR, FTS_ERR, FTS_NS, FTS_DC].contains(kind) {
+                    scan.skipped += 1
+                    if details && !captureDevice && scan.skippedPaths.count < 20 {
+                        scan.skippedPaths.append(String(cString: item.fts_path))
+                    }
+                }
                 continue
             }
             let folder = kind == FTS_DP
             let info = item.fts_statp.pointee
+            if !details { scan.revision.include(info) }
             if open?.contains(info) == true { scan.hasOpenFiles = true }
             if info.st_uid != owner { scan.mixedOwnership = true }
-            if item.fts_namelen == 4 && String(cString: item.fts_path).lowercased().hasSuffix("/.git") {
-                scan.containsRepository = true
-            }
-            if !folder && (item.fts_namelen == 10 || item.fts_namelen == 12) {
-                let path = String(cString: item.fts_path).lowercased()
-                if path.hasSuffix("/docker.raw") || path.hasSuffix("/docker.qcow2") {
+            // These fixed ASCII names occur rarely. Avoid allocating and lowercasing
+            // a complete path for every four-, ten- or twelve-byte filename.
+            let length = Int(item.fts_namelen)
+            if length == 4 || (!folder && (length == 10 || length == 12)) {
+                let name = item.fts_path.advanced(by: Int(item.fts_pathlen) - length)
+                if length == 4 {
+                    if strcasecmp(name, ".git") == 0 { scan.containsRepository = true }
+                } else if strcasecmp(name, "docker.raw") == 0 || strcasecmp(name, "docker.qcow2") == 0 {
                     scan.containsDockerDisk = true
                 }
             }

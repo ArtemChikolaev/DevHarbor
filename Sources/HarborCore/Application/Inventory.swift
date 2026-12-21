@@ -114,7 +114,7 @@ package struct Inventory: Sendable {
                                                   activity: .modified(scan.newestModification),
                                                   cacheGroup: rule.group, includeWithApp: include,
                                                   blockedReason: scan.cleanupBlock ?? cacheProtection(url),
-                                                  xcodeKind: XcodeFiles.kind(url, home: home)))
+                                                  xcodeKind: XcodeFiles.kind(url, home: home), revision: scan.revision))
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -197,7 +197,8 @@ package struct Inventory: Sendable {
                 (item.risk == CachePolicy.derivedData(url) && CachePolicy.splitProducts(in: url).isEmpty),
               !item.includeWithApp || url.deletingLastPathComponent().lastPathComponent != "Caches" ||
                 CachePolicy.application(url) == .cache,
-              scan.bytes == item.bytes, Activity.modified(scan.newestModification) == item.activity else {
+              scan.revision == item.revision, scan.bytes == item.bytes,
+              Activity.modified(scan.newestModification) == item.activity else {
             throw HarborError("Содержимое изменилось или используется. Обновите список.")
         }
     }
@@ -285,7 +286,7 @@ package struct Inventory: Sendable {
         let bundle = Candidate(title: app.url.lastPathComponent, subtitle: "Пакет приложения",
                                icon: "app.dashed", bytes: size.bytes, risk: .data, operation: .trash(app.url, key),
                                activity: app.activity, includeWithApp: true,
-                               blockedReason: size.containsDockerDisk ? "Диск Docker" : nil)
+                               blockedReason: size.containsDockerDisk ? "Диск Docker" : nil, revision: size.revision)
         var result = Findings()
         let block = try sharedID ? "Есть другие копии с этим идентификатором. Общие данные исключены." : sharedDataBlock(app)
         if let block {
@@ -319,7 +320,8 @@ package struct Inventory: Sendable {
             guard let key = try? trash.identity(file), let size = try? meter.size(file) else { continue }
             result.items.insert(Candidate(title: file.lastPathComponent, subtitle: "Служба может работать до перезагрузки",
                                           icon: "gearshape.2", bytes: size.bytes, risk: .service,
-                                          operation: .trash(file, key), activity: .modified(size.newestModification)), at: 0)
+                                          operation: .trash(file, key), activity: .modified(size.newestModification),
+                                          revision: size.revision), at: 0)
         }
         result.items.insert(bundle, at: 0)
         return result

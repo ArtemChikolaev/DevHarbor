@@ -196,7 +196,9 @@ private struct FakeCLI: CommandRunning {
     #expect(items.map(\.id) == ["sdk:ndk;28.1"])
     let old = try #require(items.first)
     try Data("changed".utf8).write(to: manifest, options: .atomic)
-    #expect(throws: HarborError.self) { try engine.delete(old) }
+    #expect(throws: HarborError.self) {
+        try engine.delete(old) { Issue.record("SDK marked as attempted before validation") }
+    }
     let updated = try #require(engine.android().items.first)
     try engine.delete(updated)
     #expect(!FileManager.default.fileExists(atPath: manifest.path))

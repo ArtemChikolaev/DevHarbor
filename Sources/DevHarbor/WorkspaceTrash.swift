@@ -21,8 +21,9 @@ enum WorkspaceTrash {
         guard try trash.identity(source) == expected else {
             throw HarborError("Объект изменился. Обновите список.")
         }
+        let target: URL
         do {
-            return try await recycle(source)
+            target = try await recycle(source)
         } catch {
             let failure = error as NSError
             if failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError {
@@ -34,15 +35,15 @@ enum WorkspaceTrash {
             guard try trash.identity(source) == expected else {
                 throw HarborError("Объект изменился. Обновите список.")
             }
-            let target = try finder(source)
-            var info = stat()
-            guard lstat(source.path, &info) == -1, errno == ENOENT,
-                  target.deletingLastPathComponent().path == URL.homeDirectory.appending(path: ".Trash").path,
-                  (try? trash.identity(target)) == expected else {
-                throw HarborError("Не удалось подтвердить перенос. Проверьте Корзину в Finder. Остальные файлы сохранены.")
-            }
-            return target
+            target = try finder(source)
         }
+        var info = stat()
+        guard lstat(source.path, &info) == -1, errno == ENOENT,
+              target.deletingLastPathComponent().path == URL.homeDirectory.appending(path: ".Trash").path,
+              (try? trash.identity(target)) == expected else {
+            throw HarborError("Не удалось подтвердить перенос. Проверьте Корзину в Finder. Остальные файлы сохранены.")
+        }
+        return target
     }
 
     private static func denied(_ error: NSError) -> Bool {

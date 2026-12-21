@@ -119,19 +119,21 @@ struct AndroidSDK {
                          icon: package.image ? "opticaldisc" : "shippingbox", bytes: scan.bytes, risk: .permanent,
                          operation: .sdk(package.id), managedPaths: [url], activity: .modified(scan.newestModification),
                          cacheGroup: package.group, deviceFiles: [key, manifest], blockedReason: reason,
-                         sdkVersion: package.version, sdkUsers: users)
+                         sdkVersion: package.version, sdkUsers: users, revision: scan.revision)
     }
 
-    func uninstall(_ item: Candidate, id: String) throws {
+    func uninstall(_ item: Candidate, id: String, willDelete: () -> Void) throws {
         guard let package = try installed().first(where: { $0.id == id }) else {
             throw HarborError("Пакет SDK больше не установлен.")
         }
         let usage = package.image ? try imageUsers() : Images()
         let current = try candidate(package, usage: usage, scanner: DiskScanner(checking: OpenFiles()))
         guard current.blockedReason == nil, current.deviceFiles == item.deviceFiles,
-              current.sdkVersion == item.sdkVersion, current.activity == item.activity, current.bytes == item.bytes else {
+              current.revision == item.revision, current.sdkVersion == item.sdkVersion,
+              current.activity == item.activity, current.bytes == item.bytes else {
             throw HarborError("Пакет изменился или используется. Обновите список.")
         }
+        willDelete()
         _ = try cli.run(.sdk, ["--uninstall", package.id])
         guard Resources.absent(package.url.appending(path: "package.xml")), try !installed().contains(where: { $0.id == id }) else {
             throw HarborError("SDK Manager не подтвердил удаление пакета. Обновите список.")

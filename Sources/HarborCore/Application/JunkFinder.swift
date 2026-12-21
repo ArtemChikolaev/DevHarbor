@@ -273,7 +273,7 @@ package struct JunkFinder: Sendable {
               let current = try candidate(url: url, kind: kind, now: now, open: files,
                                           webRoot: item.webCacheRoot, packageCache: cache),
               current.blockedReason == nil, !item.safeForJunkSelection || current.safeForJunkSelection,
-              item.operation == current.operation,
+              item.operation == current.operation, item.revision == current.revision,
               item.bytes == current.bytes, item.activity == current.activity else {
             throw changed
         }
@@ -286,6 +286,7 @@ package struct JunkFinder: Sendable {
         guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
               info.st_mtimespec.tv_sec <= cutoff, let id = try? trash.identity(url) else { return nil }
         let bytes: Int64
+        var revision = TreeRevision()
         var modified = info.st_mtimespec.tv_sec
         var busy = open.contains(info)
         var block: String?
@@ -296,10 +297,12 @@ package struct JunkFinder: Sendable {
             block = scan.cleanupBlock
             busy = busy || scan.hasOpenFiles
             bytes = scan.bytes
+            revision = scan.revision
             modified = scan.newestModification
         } else {
             guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
             bytes = info.st_blocks * 512
+            revision.include(info)
         }
         guard bytes > 0, !busy || (kind.days == 0 && kind != .temporary) else { return nil }
         let risk: Risk
@@ -325,6 +328,7 @@ package struct JunkFinder: Sendable {
                          subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
                          icon: kind.symbol, bytes: bytes, risk: risk,
                          operation: .trash(url, id), junk: kind, webCacheRoot: webRoot,
-                         activity: .modified(modified), blockedReason: block ?? (busy ? "Используется" : nil))
+                         activity: .modified(modified), blockedReason: block ?? (busy ? "Используется" : nil),
+                         revision: revision)
     }
 }

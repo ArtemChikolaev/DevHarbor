@@ -363,3 +363,42 @@ final class Sandbox {
     #expect(result.items.map(\.id) == [app.id])
     #expect(!result.notes.isEmpty)
 }
+
+@Test func scannerBoundsUnreadablePathsAndKeepsAccessibleFiles() throws {
+    guard getuid() != 0 else { return }
+    let box = try Sandbox()
+    let root = box.home.appending(path: "data")
+    let readable = try box.file("data/visible")
+    let folders = try (1...24).map { try box.file("data/locked-\($0)/item").deletingLastPathComponent() }
+    defer { for folder in folders { chmod(folder.path, 0o700) } }
+    for folder in folders { try #require(chmod(folder.path, 0) == 0) }
+    let scan = try DiskScanner().measure(root)
+    #expect(scan.skipped == 24 && scan.skippedPaths.count == 20)
+    #expect(Set(scan.skippedPaths).isSubset(of: Set(folders.map(\.path))))
+    #expect(scan.children.map(\.url.path) == [readable.path])
+    let size = try DiskScanner().size(root)
+    #expect(size.skippedPaths.isEmpty && size.cleanupBlock != nil)
+}
+
+@Test func scannerChecksProtectedNamesInsideUnicodePaths() throws {
+    let box = try Sandbox()
+    let root = box.home.appending(path: "тест")
+    try box.file("тест//.GiT/config")
+    try box.file("тест/диск/DOCKER.QCow2")
+    let scan = try DiskScanner().size(root)
+    #expect(scan.containsRepository && scan.containsDockerDisk)
+}
+
+@Test func appLaunchedDuringFinalScanBlocksTheMove() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Example"))
+    let matches = try box.inventory.related(to: app, sharedID: false).items
+    let marker = box.home.appending(path: "launch")
+    let result = await Cleanup(trash: RejectedMove(), inventory: box.inventory).perform(matches, app: app, isRunning: { _ in
+        if FileManager.default.fileExists(atPath: marker.path) { return true }
+        try? Data().write(to: marker)
+        return false
+    })
+    #expect(result.receipts.isEmpty && result.uncertain.isEmpty)
+    #expect(result.failures.first?.contains("закройте") == true)
+}

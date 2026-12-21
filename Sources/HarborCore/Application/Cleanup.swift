@@ -55,7 +55,7 @@ package struct Cleanup: Sendable {
         guard !items.contains(where: { exclusions.excludes($0, app: app) }) else {
             return Outcome(failure: "В списке есть исключённые объекты. Обновите результаты.")
         }
-        if let app, let failure = preflight(items, app: app) { return Outcome(failure: failure) }
+        if let app, let failure = preflight(items, app: app) { return failure }
         var outcome = Outcome()
         var openFiles: OpenFiles?
         for (index, item) in items.enumerated() {
@@ -77,18 +77,18 @@ package struct Cleanup: Sendable {
                             throw HarborError("Содержимое приложения изменилось или защищено. Обновите список.")
                         }
                     } else if item.risk == .service {
-                        guard let app, Installation.linked(url, to: app),
+                        guard let app, Installation.linked(url, to: app, home: inventory.home),
                               try DiskScanner().size(url).revision == item.revision else {
                             throw HarborError("Служба изменилась. Обновите список.")
                         }
                     } else if item.junk != nil || inventory.isCache(url) || (app != nil && item.id != app?.id) {
                         if openFiles == nil || (openFiles?.created.duration(to: .now) ?? .zero) > .seconds(3) {
-                            openFiles = try OpenFiles()
+                            openFiles = try OpenFiles(forUninstall: app != nil)
                         }
                         if item.junk != nil {
                             try inventory.revalidateJunk(item, open: openFiles)
                         } else if let openFiles {
-                            try inventory.checkContents(item, at: url, open: openFiles)
+                            try inventory.checkContents(item, at: url, open: openFiles, uninstall: app != nil)
                         }
                     }
                     // A large bundle can take seconds to remeasure after the first check.
@@ -124,38 +124,75 @@ package struct Cleanup: Sendable {
                 if attempted { outcome.uncertain.insert(item.id) }
                 outcome.failures.append("\(item.title) • \(error.localizedDescription)")
                 // Keep support files intact if moving the application itself failed.
-                if app != nil { break }
+                if let app {
+                    if !attempted, !isRunning(app), outcome.receipts.first?.original?.path == app.id,
+                       !outcome.receipts.contains(where: \.isLaunchItem) {
+                        undoValidatedMoves(&outcome, record: record)
+                    }
+                    break
+                }
             }
         }
         return outcome
     }
 
-    private func preflight(_ items: [Candidate], app: Application) -> String? {
+    // A late validation failure can otherwise strand an app in the Trash while
+    // its data remains installed. Never retry a move with an uncertain result.
+    private func undoValidatedMoves(_ outcome: inout Outcome, record: (@Sendable (Receipt) throws -> Void)?) {
+        while var receipt = outcome.receipts.last, let original = receipt.original {
+            do {
+                // restore checks both the Trash identity and the vacant original path.
+                try trash.restore(receipt)
+                guard receipt.isBackInPlace else { throw HarborError("Проверьте исходную папку в Finder.") }
+            } catch {
+                outcome.failures.append("Не удалось вернуть \(receipt.title). \(error.localizedDescription)")
+                return
+            }
+            outcome.completedIDs.remove(original.path)
+            outcome.restoreStates[receipt.id] = nil
+            outcome.receipts.removeLast()
+            receipt.restored = true
+            receipt.registerRestoredApplication()
+            do { try record?(receipt) }
+            catch { outcome.failures.append("Не удалось обновить историю. \(error.localizedDescription)") }
+        }
+        outcome.failures.append("Перемещённые объекты возвращены на место.")
+    }
+
+    private func preflight(_ items: [Candidate], app: Application) -> Outcome? {
         guard (try? inventory.application(at: app.url)) == app else {
-            return "Пакет изменился. Повторите проверку."
+            return Outcome(failure: "Пакет изменился. Повторите проверку.")
         }
         let related = items.filter { $0.id != app.id }
         guard !related.isEmpty else { return nil }
         // If a related item fails this check, leave the entire selection intact.
+        let open: OpenFiles
         do {
-            if let reason = try inventory.sharedDataBlock(app) { return reason }
-            let open = try OpenFiles()
-            for item in related {
-                guard let url = item.url, item.blockedReason == nil else { return "\(item.title) недоступен." }
+            if let reason = try inventory.sharedDataBlock(app) { return Outcome(failure: reason) }
+            open = try OpenFiles(forUninstall: true)
+        } catch { return Outcome(failure: error.localizedDescription) }
+        for item in related {
+            do {
+                if let reason = item.blockedReason { throw HarborError(reason) }
+                guard let url = item.url else { throw HarborError("Путь недоступен.") }
                 if item.risk == .service {
                     guard items.first?.id == app.id else {
-                        return "Файл автозапуска можно убрать только вместе с приложением."
+                        throw HarborError("Файл автозапуска можно убрать только вместе с приложением.")
                     }
                     guard case .trash(_, let key) = item.operation, try trash.identity(url) == key,
                           try DiskScanner().size(url).revision == item.revision,
                           inventory.linkedServices(app).contains(where: { $0.path == url.path }) else {
-                        return "Список служб изменился. Обновите список."
+                        throw HarborError("Список служб изменился. Обновите список.")
                     }
                 } else {
-                    try inventory.checkContents(item, at: url, open: open)
+                    try inventory.checkContents(item, at: url, open: open, uninstall: true)
                 }
+            } catch {
+                var failure = Outcome(failure: "\(item.title) • \(error.localizedDescription)")
+                failure.errors[item.id] = error.localizedDescription
+                return failure
             }
-        } catch { return error.localizedDescription }
+        }
         return nil
     }
 }

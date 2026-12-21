@@ -26,6 +26,10 @@ package struct Scan: Sendable {
     var newestModification: Int = 0
     var revision = TreeRevision()
     var hasOpenFiles = false
+    var firstOpenName: String?
+    var openPIDs = Set<pid_t>()
+    var directoriesOnly = true
+    var containsSpecialEntries = false
     var mixedOwnership = false
     var containsRepository = false
     var containsDockerDisk = false
@@ -166,6 +170,9 @@ package struct Candidate: Identifiable, Sendable {
     package var includeWithApp = false
     package var missingRuntime = false
     package var blockedReason: String? = nil
+    package var openComponentName: String?
+    var openPIDs = Set<pid_t>()
+    package var openHelpers: [UninstallHelper] = []
     package var sdkVersion: String? = nil
     package var snapshotBytes: Int64? = nil
     package var dataBytes: Int64? = nil
@@ -174,6 +181,7 @@ package struct Candidate: Identifiable, Sendable {
     package var dockerInfo: DockerImageInfo?
     package var sdkUsers: [String] = []
     package var imagePaths: [String] = []
+    var preferenceRevision: PreferenceRevision?
     var revision = TreeRevision()
     package var url: URL? {
         if case .trash(let url, _) = operation { return url }
@@ -206,7 +214,7 @@ package struct Receipt: Codable, Identifiable, Equatable, Sendable {
     package let bytes: Int64?
     package let original: URL?
     package let trashed: URL?
-    let identity: Identity?
+    package let identity: Identity?
     package var batchID: UUID? = nil
     package var bundleID: String? = nil
     package var batchTitle: String? = nil

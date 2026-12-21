@@ -167,3 +167,78 @@ import Testing
     report.finish(outcome)
     #expect(report.summary.contains("Требует проверки"))
 }
+
+@MainActor
+@Test func fullUninstallDoesNotSilentlySkipLockedComponents() throws {
+    let model = isolatedModel()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Sample.app"), name: "Sample", bundleName: nil,
+                          bundleID: "test.sample", version: "1")
+    model.current = app
+    let folder = app.url.deletingLastPathComponent().appending(path: "Sample")
+    let identity = try Trash().identity(URL.homeDirectory)
+    model.findings.items = [
+        Candidate(title: "Sample.app", subtitle: "", icon: "", bytes: 42, risk: .data,
+                  operation: .trash(app.url, identity)),
+        Candidate(title: "Application Support", subtitle: "", icon: "", bytes: 400, risk: .possible,
+                  operation: .trash(folder, identity), blockedReason: "Используется")
+    ]
+    model.selectAllComponents()
+    #expect(model.selected.isEmpty && !model.canSelectAllComponents)
+    model.findings.items[1].blockedReason = nil
+    model.selectAllComponents()
+    #expect(model.chosen.count == 2)
+    model.updateRunningApps([app.bundleID])
+    model.selectAllComponents()
+    #expect(model.selected.isEmpty && !model.canSelectAllComponents)
+    model.updateRunningApps([])
+    model.changeRule(.path(folder.path))
+    model.selectAllComponents()
+    #expect(model.selected.isEmpty && !model.canSelectAllComponents)
+}
+
+@MainActor
+@Test func partialUninstallRequiresExplicitAvailableSelection() throws {
+    let model = isolatedModel()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Sample.app"), name: "Sample", bundleName: nil,
+                          bundleID: "test.sample", version: "1")
+    model.current = app
+    let identity = try Trash().identity(URL.homeDirectory)
+    let cache = URL(filePath: "/Library/Caches/Sample")
+    let profile = URL(filePath: "/Library/Caches/test.sample")
+    model.findings.items = [
+        Candidate(title: "Sample.app", subtitle: "", icon: "", bytes: 42, risk: .data,
+                  operation: .trash(app.url, identity), includeWithApp: true),
+        Candidate(title: "Named cache", subtitle: "", icon: "", bytes: 400, risk: .possible,
+                  operation: .trash(cache, identity), includeWithApp: true),
+        Candidate(title: "Profile", subtitle: "", icon: "", bytes: 300, risk: .review,
+                  operation: .trash(profile, identity), blockedReason: "Профиль")
+    ]
+    model.selectAllComponents()
+    #expect(model.selected.isEmpty && !model.canSelectAllComponents)
+    model.selectAllComponents(availableOnly: true)
+    #expect(model.selected == [app.id, cache.path])
+    model.updateRunningApps([app.bundleID])
+    model.selectAllComponents(availableOnly: true)
+    #expect(model.selected.isEmpty)
+    model.updateRunningApps([])
+    model.changeRule(.path(app.id))
+    model.selectAllComponents(availableOnly: true)
+    #expect(model.selected.isEmpty)
+}
+
+@MainActor
+@Test func externalQuitRefreshesCurrentComponentsAndCanBeCancelled() {
+    let model = isolatedModel()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Example.app"), name: "Example",
+                          bundleName: nil, bundleID: "test.example", version: "1")
+    model.current = app
+    model.updateRunningApps([app.bundleID])
+    model.refreshRunningApps([])
+    #expect(!model.currentRunning && model.waitingForExit && model.busy)
+    #expect(!model.canSelectAllComponents && model.selected.isEmpty)
+    model.stop()
+    #expect(!model.busy && model.current == nil)
+}

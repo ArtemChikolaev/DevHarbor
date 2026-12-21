@@ -58,11 +58,6 @@ struct ApplicationsView: View {
                             .help("Исключить приложение и найденные данные").disabled(model.busy || model.findings.items.isEmpty)
                         Reveal(url: app.url)
                     }
-                    if model.currentRunning {
-                        Label("Закройте приложение через ⌘Q и обновите список перед удалением.",
-                              systemImage: "lock.fill").foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     FindingsView(model: model)
                 }
             } else if apps.isEmpty && !model.busy && model.problem == nil {
@@ -82,8 +77,6 @@ struct ApplicationsView: View {
                 Placeholder(icon: "square.stack.3d.up", title: model.busy ? "Поиск…" : "Выберите приложение",
                             detail: model.problem ?? "Или перетащите приложение из папки «Программы», чтобы найти связанные файлы.")
             }
-        }.onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
-            model.updateRunningApps(Set(apps.compactMap { $0.bundleIdentifier?.lowercased() }))
         }
     }
 }
@@ -91,6 +84,7 @@ struct ApplicationsView: View {
 struct FindingsView: View {
     @Bindable var model: Model
     @State private var preview: Candidate?
+    @State private var preparation: UninstallRequest?
     @State private var expanded = Set<JunkKind>()
     @State private var cacheGroups = Set<String>()
     @State private var foldedTools: Set<String> = ["VS Code · индексы C++"]
@@ -126,7 +120,8 @@ struct FindingsView: View {
                                  value: Double(model.scanStep), total: Double(model.scanCount))
                         .frame(maxWidth: 350, maxHeight: .infinity)
                 } else {
-                    Placeholder(icon: model.page.symbol, title: "Собираем данные…")
+                    Placeholder(icon: model.page.symbol, title: model.waitingForExit ?
+                                "Ждём завершения процессов и записи настроек…" : "Собираем данные…")
                 }
             } else {
                 if !model.findings.notes.isEmpty {
@@ -183,13 +178,8 @@ struct FindingsView: View {
                     if model.page == .android {
                         AndroidSummary(items: items)
                     }
-                    if model.page == .applications, let app = model.current, items.count > 1 {
-                        HStack {
-                            Button("Только приложение") { model.selectBundle(app) }
-                            Button("С настройками и кэшем") { model.selectVisible(where: \.includeWithApp) }
-                                .help("Добавить настройки, журналы и распознанный сетевой кэш по ID. Остальное выбирается вручную.")
-                            Spacer()
-                        }.disabled(model.currentRunning)
+                    if let app = model.current {
+                        applicationControls(app, items)
                     } else if model.page != .applications {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
@@ -264,6 +254,63 @@ struct FindingsView: View {
         .sheet(item: $preview) { item in
             if item.url != nil { ComponentPreview(item: item) }
             else { ResourceDetails(model: model, item: item) }
+        }
+        .alert(preparation?.title ?? "", isPresented: Binding(get: { preparation != nil },
+            set: { if !$0 { preparation = nil } }), presenting: preparation) { request in
+            Button("Отмена", role: .cancel) {}
+            Button(request.quitApp ? "Завершить" : "Остановить", role: .destructive) {
+                model.prepareRemoval(request)
+            }
+        } message: { request in Text(request.detail) }
+    }
+
+    @ViewBuilder private func applicationControls(_ app: Application, _ items: [Candidate]) -> some View {
+        let protected = model.rulesError != nil || items.first?.blockedReason == "Исключено"
+        let busy = items.filter { $0.openComponentName != nil && $0.blockedReason == "Используется" }
+        let helpers = UninstallHelper.available(in: items, app: app, exclusions: model.policy)
+        if model.currentRunning {
+            HStack {
+                Label("Приложение запущено", systemImage: "lock.fill").foregroundStyle(.orange)
+                Spacer()
+                Button("Завершить приложение…") {
+                    preparation = UninstallRequest(app: app, quitApp: true, helpers: helpers)
+                }.disabled(protected)
+            }
+        } else if !busy.isEmpty {
+            HStack {
+                Text("Занято • \(busy.total.size)").foregroundStyle(.orange)
+                Spacer()
+                if let first = helpers.first {
+                    Button(helpers.count == 1 ? "Остановить \(first.executable.lastPathComponent)…" : "Остановить все (\(helpers.count))…") {
+                        preparation = UninstallRequest(app: app, quitApp: false, helpers: helpers)
+                    }.disabled(protected).lineLimit(1).truncationMode(.middle)
+                } else {
+                    Text("Закройте программу, использующую файлы.").font(.callout).foregroundStyle(.secondary)
+                }
+                Button("Проверить снова") { model.inspect(app) }
+                    .help("Заново проверить данные приложения и сбросить выбор компонентов")
+            }
+        }
+        if items.count > 1 && !model.currentRunning {
+            let available = model.selectableComponents.count
+            HStack {
+                Button("Только приложение") { model.selectBundle(app) }
+                    .disabled(available == 0)
+                Button("С настройками и кэшем") { model.selectVisible(where: \.includeWithApp) }
+                    .disabled(available == 0)
+                    .help("Добавить настройки, журналы и распознанные сетевые и веб-кэши. Проверьте совпадения по имени.")
+                if model.canSelectAllComponents {
+                    Button("Выбрать всё") { model.selectAllComponents() }
+                        .help("Все найденные компоненты, включая личные данные и автозапуск.")
+                } else if available > 1 {
+                    Button("Выбрать доступные (\(available) из \(items.count))") {
+                        model.selectAllComponents(availableOnly: true)
+                    }.help("Включает доступные личные данные и автозапуск. Заблокированные компоненты останутся на диске.")
+                } else {
+                    Text("Доступно \(available) из \(items.count)").foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }.controlSize(.small)
         }
     }
 
@@ -475,7 +522,9 @@ struct FindingsView: View {
                                 .truncationMode(.middle).foregroundStyle(.secondary)
                         }
                         if model.page == .applications {
-                            Text(badge).font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
+                            Text(item.applicationStatus ?? badge)
+                                .font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
+                                .lineLimit(2).truncationMode(.middle)
                         } else {
                             Text(item.activity.activityLabel).font(.caption)
                                 .foregroundStyle(AgeFilter.old.matches(item.activity) ? Color.orange : .secondary)
@@ -494,7 +543,7 @@ struct FindingsView: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(disabled && !canInspect)
                 .accessibilityLabel((item.url == nil ? "Сведения • " : "Содержимое • ") + item.title)
-                .accessibilityValue(badge)
+                .accessibilityValue(model.page == .applications ? item.applicationStatus ?? badge : badge)
                 .help([canInspect ? "Посмотреть содержимое" : item.activity.activityDetail, item.subtitle, item.url?.shortPath ?? item.id].joined(separator: "\n"))
             if let url = item.url { Reveal(url: url) }
             Button {
@@ -573,8 +622,13 @@ struct Review: View {
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let app = model.current, model.selected.contains(app.id) {
-                Text("Если прав недостаточно, DevHarbor запросит перенос через Finder. macOS может попросить доступ к Finder и пароль администратора. Связанные файлы перемещаются только после приложения.")
+                Text("После переноса приложения ярлык исчезнет из Dock. Dock может перезапуститься. При восстановлении ярлык не вернётся. Для переноса могут потребоваться Finder и пароль администратора.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                let busy = model.findings.items.filter { $0.openComponentName != nil }
+                if !busy.isEmpty {
+                    Text("Занятые данные останутся на диске (\(busy.total.size)). Для полной очистки отмените перенос и остановите фоновые процессы.")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 if model.findings.items.contains(where: { $0.risk == .service }) {
                     Text("Обнаружена служба. Неотмеченные файлы автозапуска останутся. Запущенную службу может потребоваться остановить через деинсталлятор разработчика или перезагрузить Mac.")
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -612,5 +666,18 @@ struct Review: View {
             }.controlSize(.large)
         }.padding(26).frame(width: 570)
         .sheet(item: $preview) { ComponentPreview(item: $0) }
+    }
+}
+
+private extension Candidate {
+    var applicationStatus: String? {
+        switch blockedReason {
+        case "Используется":
+            openComponentName.map { "Используется • " + $0 } ?? blockedReason
+        case "Профиль":
+            "Профиль защищён. Внутри могут быть сеансы и данные сайтов."
+        default:
+            nil
+        }
     }
 }

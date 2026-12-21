@@ -24,12 +24,32 @@ enum Installation {
         return folders.flatMap { folder -> [URL] in
             guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             else { return [] }
-            return files.map { folder.appending(component: $0.lastPathComponent) }.filter { linked($0, to: app) }
+            return files.map { folder.appending(component: $0.lastPathComponent) }.filter { linked($0, to: app, home: home) }
         }
     }
 
-    static func linked(_ plist: URL, to app: Application) -> Bool {
-        linked(plist, toBundle: app.url)
+    static func linked(_ plist: URL, to app: Application, home: URL) -> Bool {
+        linked(plist, toBundle: app.url) ||
+            supportAgent(plist, original: plist, bundle: app.url, id: app.bundleID, home: home)
+    }
+
+    // User agents may point to a helper installed with the app's data (e.g. Steam).
+    // Require both an app-specific path and a matching label, including during restore.
+    static func supportAgent(_ plist: URL, original: URL, bundle: URL, id: String, home: URL) -> Bool {
+        let name = bundle.deletingPathExtension().lastPathComponent
+        var st = stat()
+        guard name.count > 2, !name.hasPrefix("."), !id.lowercased().hasPrefix("com.apple."),
+              original.deletingLastPathComponent().path == home.appending(path: "Library/LaunchAgents").path,
+              let program = program(in: plist, allowCaseVariation: true),
+              lstat(plist.path, &st) == 0, st.st_uid == getuid(), st.st_mode & 0o022 == 0,
+              let data = try? Data(contentsOf: plist),
+              let config = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let label = config["Label"] as? String, label + ".plist" == original.lastPathComponent,
+              label == id || label.hasPrefix(id + ".") ||
+                (label.hasPrefix(id) && label.hasSuffix("." + URL(filePath: program).lastPathComponent))
+        else { return false }
+        let support = home.appending(path: "Library/Application Support")
+        return [name, id].contains { program.hasPrefix(support.appending(component: $0).path + "/") }
     }
 
     static func linked(_ plist: URL, toBundle bundle: URL) -> Bool {
@@ -37,7 +57,7 @@ enum Installation {
         return program.hasPrefix(bundle.path + "/Contents/")
     }
 
-    static func program(in plist: URL) -> String? {
+    static func program(in plist: URL, allowCaseVariation: Bool = false) -> String? {
         var info = stat()
         guard plist.pathExtension == "plist", plist.resolvingSymlinksInPath().path == plist.path,
               lstat(plist.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
@@ -47,7 +67,16 @@ enum Installation {
               let program = service["Program"] as? String ?? (service["ProgramArguments"] as? [String])?.first,
               program.hasPrefix("/") else { return nil }
         let url = URL(filePath: program)
-        guard url.standardizedFileURL.path == program, url.resolvingSymlinksInPath().path == program else { return nil }
+        guard url.standardizedFileURL.path == program else { return nil }
+        let resolved = url.resolvingSymlinksInPath().path
+        if resolved != program {
+            guard allowCaseVariation, resolved.lowercased() == program.lowercased() else { return nil }
+            var part = url
+            while part.path != "/" {
+                guard lstat(part.path, &info) == 0, info.st_mode & S_IFMT != S_IFLNK else { return nil }
+                part.deleteLastPathComponent()
+            }
+        }
         return program
     }
 }

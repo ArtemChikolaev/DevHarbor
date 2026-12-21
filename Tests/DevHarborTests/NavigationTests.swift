@@ -211,3 +211,26 @@ func isolatedModel() -> Model {
     for _ in 0..<200 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
     #expect(disk.scan?.children.count == 1)
 }
+
+@MainActor
+@Test func restoreStatusFollowsApplicationAndHistoryUntilDismissed() async throws {
+    let model = isolatedModel()
+    model.page = .history
+    let bundle = Receipt(id: UUID(), date: .now, title: "Test.app", bytes: 42,
+                         original: URL(filePath: "/Applications/Test.app"), trashed: nil,
+                         identity: nil, bundleID: "org.example.test")
+    model.runRestore(title: bundle.title, bundle: bundle) {}
+    for _ in 0..<150 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(model.restoredBundle == bundle)
+    let status = model.status
+    model.navigate(.applications)
+    #expect(model.restoredBundle == bundle && model.status == status)
+    model.navigate(.history)
+    #expect(model.restoredBundle == bundle && model.status == status)
+    model.status = nil
+    model.navigate(.applications)
+    #expect(model.restoredBundle == nil && model.status == nil)
+    model.status = "Перемещено в Корзину"
+    model.navigate(.history)
+    #expect(model.status == nil)
+}

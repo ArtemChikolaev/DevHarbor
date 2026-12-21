@@ -244,3 +244,265 @@ private struct StagedTrash: Recycling {
     #expect(throws: HarborError.self) { try finder.revalidate(junk, open: open) }
     #expect(throws: HarborError.self) { try box.inventory.checkContents(cache, at: child.deletingLastPathComponent().deletingLastPathComponent(), open: open) }
 }
+
+@Test func uninstallDistinguishesEmptyProfileFoldersFromData() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Steam", id: "com.valvesoftware.steam"))
+    let cache = box.home.appending(path: "Library/Caches/Steam")
+    let profile = cache.appending(path: "config/htmlcache/Default")
+    try box.directory(profile)
+    func component() throws -> Candidate {
+        try #require(box.inventory.related(to: app, sharedID: false).items.first { $0.id == cache.path })
+    }
+    let empty = try component()
+    #expect(empty.blockedReason == nil && !empty.includeWithApp)
+    #expect(CachePolicy.protection(cache) == "Профиль")
+    let file = try box.file("Library/Caches/Steam/config/htmlcache/Default/Cookies", size: 0)
+    #expect(try component().blockedReason == "Профиль")
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory)
+    let stale = await cleanup.perform([empty], app: app)
+    #expect(stale.receipts.isEmpty && !stale.failures.isEmpty)
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: box.home)
+    #expect(try component().blockedReason == "Профиль")
+    try FileManager.default.removeItem(at: file)
+    let refreshed = try box.inventory.related(to: app, sharedID: false).items
+    let removed = await cleanup.perform(refreshed, app: app)
+    #expect(removed.receipts.count == 2 && removed.failures.isEmpty)
+}
+
+@Test func uninstallRechecksBusySupportFolderBeforeMovingApp() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Steam", id: "com.valvesoftware.steam"))
+    let file = try box.file("Library/Application Support/Steam/bin/ipcserver")
+    let available = try box.inventory.related(to: app, sharedID: false).items
+    let handle = try FileHandle(forReadingFrom: file)
+    let busy = try box.inventory.related(to: app, sharedID: false).items
+    #expect(busy.last?.blockedReason == "Используется")
+    #expect(busy.last?.openComponentName == "ipcserver")
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let removed = await Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory).perform(available, app: app)
+    #expect(removed.receipts.isEmpty && !removed.failures.isEmpty)
+    try handle.close()
+    #expect(try box.inventory.related(to: app, sharedID: false).items.last?.blockedReason == nil)
+}
+
+@Test func steamUninstallAllowsOnlyRegenerableCacheContents() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Steam", id: "com.valvesoftware.steam"))
+    let cache = box.home.appending(path: "Library/Caches/Steam")
+    let profile = "Library/Caches/Steam/config/htmlcache/Default"
+    let entry = try box.file(profile + "/Cache/Cache_Data/index-dir/item")
+    _ = try box.file(profile + "/Code Cache/js/item")
+    func component() throws -> Candidate {
+        try #require(box.inventory.related(to: app, sharedID: false).items.first { $0.id == cache.path })
+    }
+
+    let available = try component()
+    #expect(available.blockedReason == nil && available.includeWithApp)
+    #expect(CachePolicy.protection(cache) == "Профиль")
+    let handle = try FileHandle(forReadingFrom: entry)
+    #expect(try component().blockedReason == "Используется")
+    try handle.close()
+    let link = entry.deletingLastPathComponent().appending(component: "link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: box.home)
+    #expect(try component().blockedReason == "Профиль")
+    try FileManager.default.removeItem(at: link)
+    let before = try box.inventory.related(to: app, sharedID: false).items
+    let cookie = try box.file(profile + "/Cookies", size: 0)
+    #expect(try component().blockedReason == "Профиль")
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory)
+    let stale = await cleanup.perform(before, app: app)
+    #expect(stale.receipts.isEmpty && !stale.failures.isEmpty)
+    try FileManager.default.removeItem(at: cookie)
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    let result = await cleanup.perform(items, app: app)
+    #expect(result.receipts.count == 2 && result.failures.isEmpty)
+}
+
+@Test func uninstallPresetRecognizesNamedWebAndBundleNetworkCaches() async throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Example", id: "org.example.browser"))
+    let web = "Library/Caches/Example"
+    let http = "Library/Caches/org.example.browser"
+    for profile in ["Default", "Profile 1", "Profile 2"] {
+        try box.file("\(web)/User Data/\(profile)/Cache/Cache_Data/index")
+        try box.file("\(web)/User Data/\(profile)/Code Cache/js/script")
+    }
+    for path in ["\(web)/EaselImagesCache", "\(web)/User Data/Profile 3", "\(http)/io.sentry"] {
+        try box.directory(box.home.appending(path: path))
+    }
+    for path in ["Cache.db", "Cache.db-wal", "Cache.db-shm", "async.log", "fsCachedData/item"] {
+        try box.file("\(http)/\(path)")
+    }
+    let preference = try box.file("Library/Preferences/org.example.browser.plist")
+    let support = try box.file("Library/Application Support/Example/User Data/Default/Bookmarks")
+    let storage = try box.file("Library/WebKit/org.example.browser/LocalStorage/item")
+    let named = box.home.appending(path: web)
+    let byID = box.home.appending(path: http)
+    func preset() throws -> [Candidate] {
+        try box.inventory.related(to: app, sharedID: false).items.filter(\.includeWithApp)
+    }
+    let items = try preset()
+    #expect(Set(items.map(\.id)) == [app.id, named.path, byID.path, preference.path])
+    #expect(items.first { $0.id == named.path }?.risk == .possible)
+    #expect(CachePolicy.protection(named) == "Профиль")
+    #expect(CachePolicy.application(byID) == .review)
+
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory)
+    for path in ["\(web)/User Data/Profile 2/Cookies", "\(web)/EaselImagesCache/.hidden", "\(http)/io.sentry/record"] {
+        let before = try preset()
+        let added = try box.file(path, size: 0)
+        let changed = try box.inventory.related(to: app, sharedID: false).items
+        let isWeb = path.hasPrefix(web + "/")
+        let affected = try #require(changed.first { $0.id == (isWeb ? named.path : byID.path) })
+        #expect(!affected.includeWithApp)
+        if isWeb { #expect(affected.blockedReason == "Профиль") }
+        let stale = await cleanup.perform(before, app: app)
+        #expect(stale.receipts.isEmpty && !stale.failures.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: app.id))
+        try FileManager.default.removeItem(at: added)
+    }
+    let result = await cleanup.perform(try preset(), app: app)
+    #expect(result.receipts.count == 4 && result.failures.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: support.path))
+    #expect(FileManager.default.fileExists(atPath: storage.path))
+}
+
+@Test func uninstallRestoreAndUninstallAgainRevalidatesAllComponents() async throws {
+    let box = try Sandbox()
+    let bundle = try box.bundle("Repeat", id: "org.example.repeat")
+    let support = try box.file("Library/Application Support/Repeat/profile")
+    for path in ["Caches/Repeat/User Data/Default/Cache/Cache_Data/index", "Caches/org.example.repeat/Cache.db",
+                 "Preferences/org.example.repeat.plist", "HTTPStorages/org.example.repeat/db",
+                 "HTTPStorages/org.example.repeat.binarycookies", "WebKit/org.example.repeat/store"] {
+        try box.file("Library/" + path)
+    }
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let journal = Journal(directory: box.home.appending(path: "journal"))
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), inventory: box.inventory, journal: journal)
+    let app = try box.inventory.application(at: bundle)
+    let initial = try box.inventory.related(to: app, sharedID: false).items
+    try #require(initial.count == 8)
+    let first = await cleanup.perform(initial, app: app)
+    try #require(first.receipts.count == 8 && first.failures.isEmpty)
+    try journal.save(first.receipts)
+    let operation = try #require(HistoryOperation.group(journal.loadForRestore()).first)
+    let plan = try #require(ApplicationRestore(operation, home: box.home))
+    try plan.perform(journal: journal)
+    #expect(try journal.load().allSatisfy { $0.restored && $0.isBackInPlace })
+
+    let restored = try box.inventory.application(at: bundle)
+    let items = try box.inventory.related(to: restored, sharedID: false).items
+    try #require(items.count == 8)
+    let handle = try FileHandle(forReadingFrom: support)
+    let denied = await cleanup.perform(items, app: restored)
+    try handle.close()
+    #expect(denied.receipts.isEmpty && denied.failures.first?.contains("Application Support") == true)
+    var report = CleanupReport(items, title: "Test")
+    report.finish(denied)
+    let failed = try #require(report.rows.first { $0.state == .failed })
+    #expect(failed.title == "Application Support" && failed.reason?.contains("profile") == true)
+    #expect(report.rows.filter { $0.state == .skipped }.count == 7)
+    let second = await cleanup.perform(items, app: restored)
+    #expect(second.receipts.count == 8 && second.failures.isEmpty)
+    #expect(second.receipts.first?.batchID != first.receipts.first?.batchID)
+    #expect(second.completedIDs == first.completedIDs)
+}
+
+@Test func latePreferencesReplacementRollsBackWithoutOverwritingNewFiles() async throws {
+    for conflict in [false, true] {
+        let box = try Sandbox()
+        let bundle = try box.bundle("Rollback", id: "org.example.rollback")
+        let prefs = try box.file("Library/Preferences/org.example.rollback.plist")
+        let app = try box.inventory.application(at: bundle)
+        let items = try box.inventory.related(to: app, sharedID: false).items
+        try #require(items.count == 2 && items[1].id == prefs.path)
+        let original = try Trash().identity(bundle)
+        let staging = box.home.appending(path: ".Trash")
+        try box.directory(staging)
+        let journal = Journal(directory: box.home.appending(path: "journal"))
+        try journal.prepare()
+        let cleanup = Cleanup(trash: Trash(home: box.home), inventory: box.inventory, journal: journal)
+        let replacement = Data(repeating: 72, count: 8192)
+        let outcome = await cleanup.perform(items, app: app, shouldProceed: { index in
+            if index == 1 {
+                do {
+                    try replacement.write(to: prefs, options: .atomic)
+                    if conflict { try replacement.write(to: bundle, options: .withoutOverwriting) }
+                } catch { Issue.record(error) }
+            }
+            return true
+        }, record: journal.record, systemMove: { source, expected in
+            let destination = staging.appending(path: "Rollback.app")
+            try FileManager.default.moveItem(at: source, to: destination)
+            return destination
+        })
+        #expect(outcome.errors[prefs.path] != nil)
+        #expect(try Data(contentsOf: prefs) == replacement)
+        let record = try #require(journal.load().first)
+        if conflict {
+            #expect(try Data(contentsOf: bundle) == replacement)
+            #expect(!record.restored && outcome.completedIDs == [app.id])
+            #expect(try Trash().identity(#require(record.trashed)) == original)
+        } else {
+            #expect(try Trash().identity(bundle) == original)
+            #expect(record.restored && outcome.receipts.isEmpty && outcome.completedIDs.isEmpty)
+            #expect(outcome.restoreStates.isEmpty)
+        }
+    }
+}
+
+@Test func uninstallAcceptsOnlyMetadataChurnOnUnchangedPreferences() throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Delayed", id: "org.example.delayed"))
+    let plist = try box.file("Library/Preferences/org.example.delayed.plist")
+    let preview = try box.inventory.related(to: app, sharedID: false)
+    let item = try #require(preview.items.first { $0.id == plist.path })
+    try #require(item.preferenceRevision != nil)
+    var info = stat()
+    try #require(lstat(plist.path, &info) == 0)
+    let open = try OpenFiles(forUninstall: true)
+    func validate() throws {
+        try box.inventory.checkContents(item, at: plist, open: open, uninstall: true)
+    }
+    let mode = info.st_mode & 0o777
+    try #require(chmod(plist.path, mode ^ 0o100) == 0)
+    #expect(throws: HarborError.self) { try validate() }
+    try #require(chmod(plist.path, mode) == 0)
+    #expect(try DiskScanner().size(plist).revision != item.revision)
+    try validate()
+    #expect(throws: HarborError.self) {
+        try box.inventory.checkContents(item, at: plist, open: open)
+    }
+
+    // Same inode, byte count and original mtime, but the file contents have changed.
+    let handle = try FileHandle(forWritingTo: plist)
+    try handle.write(contentsOf: Data([31]))
+    try #require(futimens(handle.fileDescriptor, [info.st_atimespec, info.st_mtimespec]) == 0)
+    try handle.close()
+    #expect(throws: HarborError.self) { try validate() }
+    try Data(repeating: 71, count: 8192).write(to: plist, options: .atomic)
+    #expect(throws: HarborError.self) { try validate() }
+}
+
+@Test func spotlightIgnoresMissingOrUntrustedRestoreTargets() throws {
+    let box = try Sandbox()
+    let url = try box.bundle("Search", id: "org.example.search")
+    let receipt = Receipt(id: UUID(), date: .now, title: "Search.app", bytes: 42, original: url,
+                          trashed: nil, identity: try Trash().identity(url), bundleID: "org.example.search")
+    // This directory is outside the actual user's Applications roots.
+    #expect(receipt.restoredApplicationURL == nil)
+    #expect(receipt.spotlightStatus() == .missing)
+    #expect(!receipt.requestSpotlightImport())
+    try FileManager.default.removeItem(at: url)
+    #expect(receipt.spotlightStatus() == .missing)
+}

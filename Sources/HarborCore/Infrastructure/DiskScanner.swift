@@ -29,6 +29,7 @@ package struct DiskScanner: Measuring {
         defer { fts_close(tree) }
 
         var scan = Scan()
+        var rootDevice: dev_t?
         let owner = getuid()
         var links = Set<ino_t>()
         var clones = CloneAccounting()
@@ -38,6 +39,9 @@ package struct DiskScanner: Measuring {
             let item = node.pointee
             let kind = Int32(item.fts_info)
             if kind == FTS_D {
+                if item.fts_level == 0 { rootDevice = item.fts_statp.pointee.st_dev }
+                // FTS_XDEV skips the contents of mounted volumes.
+                if item.fts_statp.pointee.st_dev != rootDevice { scan.containsSpecialEntries = true }
                 if item.fts_level <= 2 { try Task.checkCancellation() }
                 node.pointee.fts_number = 0
                 let depth = Int(item.fts_level)
@@ -45,12 +49,15 @@ package struct DiskScanner: Measuring {
                 latest[depth] = 0
                 continue
             }
+            // Zero allocated bytes is not proof of emptiness (links, empty files, special files).
+            if kind != FTS_DP { scan.directoriesOnly = false }
             scan.count += 1
             if scan.count % 1024 == 0 {
                 try Task.checkCancellation()
                 if scan.count % 16384 == 0 { progress(scan.count) }
             }
             guard kind == FTS_F || kind == FTS_DP else {
+                scan.containsSpecialEntries = true
                 if item.fts_level == 0 { throw HarborError("Нет доступа к \(root.path) или путь изменился.") }
                 if captureDevice || [FTS_DNR, FTS_ERR, FTS_NS, FTS_DC].contains(kind) {
                     scan.skipped += 1
@@ -63,7 +70,16 @@ package struct DiskScanner: Measuring {
             let folder = kind == FTS_DP
             let info = item.fts_statp.pointee
             if !details { scan.revision.include(info) }
-            if open?.contains(info) == true { scan.hasOpenFiles = true }
+            if let open, (open.tracksOwners || !scan.hasOpenFiles), open.contains(info) {
+                scan.hasOpenFiles = true
+                if open.tracksOwners {
+                    scan.openPIDs.formUnion(open.holders(info))
+                    if scan.firstOpenName == nil {
+                        let name = item.fts_path.advanced(by: Int(item.fts_pathlen) - Int(item.fts_namelen))
+                        scan.firstOpenName = String(cString: name)
+                    }
+                }
+            }
             if info.st_uid != owner { scan.mixedOwnership = true }
             // These fixed ASCII names occur rarely. Avoid allocating and lowercasing
             // a complete path for every four-, ten- or twelve-byte filename.

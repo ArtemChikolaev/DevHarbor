@@ -81,13 +81,13 @@ package struct Inventory: Sendable {
         }
     }
 
-    private func cacheProtection(_ url: URL) -> String? {
-        guard url.deletingLastPathComponent().path == home.appending(path: "Library/Caches").path,
-              (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-        return CachePolicy.protection(url)
+    private func cacheAssessment(_ url: URL, scan: Scan, uninstall: Bool) -> CachePolicy.Assessment? {
+        guard url.deletingLastPathComponent().path == home.appending(path: "Library/Caches").path else { return nil }
+        guard scan.isDirectory else { return CachePolicy.Assessment() }
+        return CachePolicy.assess(url, uninstallScan: uninstall ? scan : nil)
     }
 
-    private func collect(_ rules: [Rule], includeEmpty: Bool = false, open: OpenFiles? = nil) throws -> Findings {
+    private func collect(_ rules: [Rule], uninstall: Bool = false, open: OpenFiles? = nil) throws -> Findings {
         let scanner: any Measuring = open.map { DiskScanner(checking: $0) } ?? meter
         var result = Findings()
         var seen = Set<Identity>()
@@ -101,20 +101,28 @@ package struct Inventory: Sendable {
                 guard seen.insert(key).inserted else { continue }
                 let scan = try scanner.size(url)
                 guard scan.skipped == 0 else { throw HarborError("Часть файлов недоступна.") }
-                if scan.bytes > 0 || includeEmpty {
+                if scan.bytes > 0 || uninstall {
                     var risk = rule.risk
+                    let cache = cacheAssessment(url, scan: scan, uninstall: uninstall)
+                    var include = rule.includeWithApp
                     if CachePolicy.isDerived(url, home: home) { risk = CachePolicy.derivedData(url) }
-                    if rule.includeWithApp && url.deletingLastPathComponent().lastPathComponent == "Caches" {
-                        risk = CachePolicy.application(url)
+                    if rule.includeWithApp, let cache {
+                        include = uninstall ? cache.recognized : CachePolicy.application(url) == .cache
+                        if risk == .cache && !include { risk = .review }
                     }
                     let note = risk == .review && rule.risk == .cache ? "Проверьте содержимое вручную" : rule.note
-                    let include = rule.includeWithApp && risk != .review
+                    let block = scan.cleanupBlock ?? cache?.blockedReason
                     result.items.append(Candidate(title: rule.title, subtitle: note, icon: rule.icon,
                                                   bytes: scan.bytes, risk: risk, operation: .trash(url, key),
                                                   activity: .modified(scan.newestModification),
-                                                  cacheGroup: rule.group, includeWithApp: include,
-                                                  blockedReason: scan.cleanupBlock ?? cacheProtection(url),
-                                                  xcodeKind: XcodeFiles.kind(url, home: home), revision: scan.revision))
+                                                  cacheGroup: rule.group, includeWithApp: include && block == nil,
+                                                  blockedReason: block,
+                                                  openComponentName: uninstall ? scan.firstOpenName : nil,
+                                                  openPIDs: scan.openPIDs,
+                                                  xcodeKind: XcodeFiles.kind(url, home: home),
+                                                  preferenceRevision: uninstall && !scan.isDirectory ?
+                                                    PreferenceRevision(url, home: home, revision: scan.revision) : nil,
+                                                  revision: scan.revision))
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -184,7 +192,8 @@ package struct Inventory: Sendable {
 
     func isCache(_ url: URL) -> Bool { Self.knownCache(url, home: home) }
 
-    func checkContents(_ item: Candidate, at url: URL, open: OpenFiles) throws {
+    func checkContents(_ item: Candidate, at url: URL, open: OpenFiles, uninstall: Bool = false,
+                       retryBusy: Bool = true) throws {
         guard case .trash(_, let expected) = item.operation, try trash.identity(url) == expected else {
             throw HarborError("Объект изменился. Обновите список.")
         }
@@ -192,14 +201,31 @@ package struct Inventory: Sendable {
             throw HarborError(reason)
         }
         let scan = try DiskScanner(checking: open).size(url)
-        guard scan.cleanupBlock == nil, cacheProtection(url) == nil,
-              !CachePolicy.isDerived(url, home: home) ||
+        let cache = cacheAssessment(url, scan: scan, uninstall: uninstall)
+        if let reason = scan.cleanupBlock ?? cache?.blockedReason {
+            if reason == "Используется", let file = scan.firstOpenName {
+                if uninstall && retryBusy {
+                    try Task.checkCancellation()
+                    return try checkContents(item, at: url, open: OpenFiles(forUninstall: true),
+                                             uninstall: true, retryBusy: false)
+                }
+                throw HarborError("Файл «\(file)» используется. Закройте программу, которая его открыла.")
+            }
+            throw HarborError(reason)
+        }
+        let unchanged: Bool
+        if uninstall, let preferences = item.preferenceRevision {
+            unchanged = PreferenceRevision(url, home: home, revision: scan.revision) == preferences
+        } else {
+            unchanged = scan.revision == item.revision
+        }
+        guard !CachePolicy.isDerived(url, home: home) ||
                 (item.risk == CachePolicy.derivedData(url) && CachePolicy.splitProducts(in: url).isEmpty),
-              !item.includeWithApp || url.deletingLastPathComponent().lastPathComponent != "Caches" ||
-                CachePolicy.application(url) == .cache,
-              scan.revision == item.revision, scan.bytes == item.bytes,
+              !item.includeWithApp || cache == nil ||
+                (uninstall ? cache?.recognized == true : CachePolicy.application(url) == .cache),
+              unchanged, scan.bytes == item.bytes,
               Activity.modified(scan.newestModification) == item.activity else {
-            throw HarborError("Содержимое изменилось или используется. Обновите список.")
+            throw HarborError("Содержимое изменилось. Проверьте список перед повторной попыткой.")
         }
     }
 
@@ -240,7 +266,7 @@ package struct Inventory: Sendable {
         try scanApplications().apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func sharedDataBlock(_ app: Application) throws -> String? {
+    package func sharedDataBlock(_ app: Application) throws -> String? {
         let result = try scanApplications()
         let key = try trash.identity(app.url)
         let duplicate = result.apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
@@ -278,17 +304,21 @@ package struct Inventory: Sendable {
                            bundleID: id, version: plist["CFBundleShortVersionString"] as? String ?? "", activity: activity)
     }
 
-    package func related(to app: Application, sharedID: Bool) throws -> Findings {
+    package func related(to app: Application, sharedID: Bool, previousHelpers: [UninstallHelper] = []) throws -> Findings {
         guard try application(at: app.url) == app else { throw HarborError("Приложение изменилось.") }
         let key = try trash.identity(app.url)
-        let size = try meter.size(app.url)
+        let block = try sharedID ? "Есть другие копии с этим идентификатором. Общие данные исключены." : sharedDataBlock(app)
+        // A bundled worker may only have its executable open, with no files in Library.
+        let open = try block == nil ? OpenFiles(forUninstall: true) : nil
+        let scanner: any Measuring = open.map { DiskScanner(checking: $0) } ?? meter
+        let size = try scanner.size(app.url)
         guard size.skipped == 0 else { throw HarborError("Нет доступа к части пакета.") }
         let bundle = Candidate(title: app.url.lastPathComponent, subtitle: "Пакет приложения",
                                icon: "app.dashed", bytes: size.bytes, risk: .data, operation: .trash(app.url, key),
                                activity: app.activity, includeWithApp: true,
-                               blockedReason: size.containsDockerDisk ? "Диск Docker" : nil, revision: size.revision)
+                               blockedReason: size.containsDockerDisk ? "Диск Docker" : nil,
+                               openPIDs: size.openPIDs, revision: size.revision)
         var result = Findings()
-        let block = try sharedID ? "Есть другие копии с этим идентификатором. Общие данные исключены." : sharedDataBlock(app)
         if let block {
             result.notes.append(block)
         } else {
@@ -310,11 +340,12 @@ package struct Inventory: Sendable {
                       !name.lowercased().hasPrefix("com.apple"),
                       !["apple", "devharbor"].contains(name.lowercased()) else { continue }
                 for area in ["Application Support", "Caches", "Logs"] {
-                    rules.append(Rule("Library/\(area)/\(name)", area, "Проверьте владельца папки",
-                                      "folder.badge.questionmark", .possible))
+                    let cache = area == "Caches"
+                    rules.append(Rule("Library/\(area)/\(name)", cache ? "Кэш \(name)" : area, "Проверьте владельца папки",
+                                      "folder.badge.questionmark", .possible, includeWithApp: cache))
                 }
             }
-            result = try collect(rules, includeEmpty: true, open: OpenFiles())
+            result = try collect(rules, uninstall: true, open: open)
         }
         for file in block != nil ? [] : linkedServices(app) {
             guard let key = try? trash.identity(file), let size = try? meter.size(file) else { continue }
@@ -324,6 +355,15 @@ package struct Inventory: Sendable {
                                           revision: size.revision), at: 0)
         }
         result.items.insert(bundle, at: 0)
+        let helpers = helpers(for: app, items: result.items, previous: previousHelpers)
+        for index in result.items.indices where !result.items[index].openPIDs.isEmpty {
+            let pids = result.items[index].openPIDs
+            result.items[index].openHelpers = helpers.filter { pids.contains($0.id) }
+        }
+        if let helper = result.items[0].openHelpers.first, bundle.blockedReason == nil {
+            result.items[0].blockedReason = "Используется"
+            result.items[0].openComponentName = helper.executable.lastPathComponent
+        }
         return result
     }
 }

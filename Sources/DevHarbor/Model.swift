@@ -175,6 +175,21 @@ final class Model {
         return runningIDs.contains(current.bundleID.lowercased())
     }
 
+    func refreshRunningApps(_ apps: [NSRunningApplication] = NSWorkspace.shared.runningApplications) {
+        let ids = Set(apps.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier?.lowercased() })
+        guard ids != runningIDs else { return }
+        let exited = runningIDs.subtracting(ids)
+        let changed = runningIDs.symmetricDifference(ids)
+        recentExits = recentExits.filter { !ids.contains($0.key) && $0.value.duration(to: .now) < .seconds(10) }
+        for id in exited { recentExits[id] = .now }
+        related = related.filter { !changed.contains($0.key.bundleID.lowercased()) }
+        updateRunningApps(ids)
+        if !changing, let inspected, exited.contains(inspected.bundleID.lowercased()) {
+            if page == .applications { inspect(inspected) }
+            else { session(for: .applications).stale = true }
+        }
+    }
+
     func updateRunningApps(_ ids: Set<String>) {
         guard ids != runningIDs else { return }
         runningIDs = ids
@@ -184,6 +199,11 @@ final class Model {
         }
     }
     private var inspected: Application?
+    private var recentExits: [String: ContinuousClock.Instant] = [:]
+    var waitingForExit: Bool {
+        guard let current, busy else { return false }
+        return changing ? batchCount == 0 : recentExits[current.bundleID.lowercased()] != nil
+    }
     private var related: [Application: Findings] = [:]
     var current: Application? {
         get { page == .applications ? inspected : nil }
@@ -359,7 +379,13 @@ final class Model {
     var confirmation = false
     var clearHistory = false
     var message: String?
-    var status: String?
+    var status: String? { didSet { restoredBundle = nil } }
+    private(set) var restoredBundle: Receipt?
+
+    private func showRestore(title: String, bundle: Receipt?) {
+        status = "Восстановлено • " + title
+        if bundle?.bundleID != nil { restoredBundle = bundle }
+    }
     private let inventory: Inventory
     private let resources: Resources
     private let startupControl = StartupControl()
@@ -396,7 +422,9 @@ final class Model {
 
     func navigate(_ destination: Page) {
         guard !changing, page != destination else { return }
-        status = nil
+        if restoredBundle == nil || (destination != .history && destination != .applications) {
+            status = nil
+        }
         selected = []
         page = destination
         loadIfNeeded()
@@ -468,6 +496,7 @@ final class Model {
         case .disk:
             disk.refresh()
         case .applications:
+            refreshRunningApps()
             related.removeAll()
             apps = []
             let previous = current
@@ -585,23 +614,80 @@ final class Model {
         selectVisible { $0.id == app.id }
     }
 
-    func inspect(_ app: Application) {
+    var selectableComponents: [Candidate] {
+        guard let app = current, !currentRunning, !busy, !changing, rulesError == nil else { return [] }
+        let items = visibleResources
+        guard items.first?.id == app.id, items.first?.blockedReason == nil else { return [] }
+        return items.filter { $0.blockedReason == nil }
+    }
+
+    var canSelectAllComponents: Bool {
+        let available = selectableComponents
+        return available.count > 1 && available.count == visibleResources.count
+    }
+
+    func selectAllComponents(availableOnly: Bool = false) {
+        let available = selectableComponents
+        guard available.count > 1, availableOnly || available.count == visibleResources.count else { return }
+        selected = Set(available.map(\.id))
+    }
+
+    func prepareRemoval(_ request: UninstallRequest) {
+        guard let app = current, request.app == app, !changing, !busy, !confirmation, rulesError == nil,
+              let bundle = findings.items.first, bundle.id == app.id,
+              !policy.excludes(bundle, app: app) else { return }
+        changing = true
+        selected = []
+        status = nil
+        let savedRules = rules
+        session.start(scan: false, { [inventory, journal] in
+            do {
+                let result = try await request.run(inventory: inventory, exclusions: ExclusionPolicy(savedRules)) {
+                    guard try journal.exclusions() == savedRules, try inventory.application(at: app.url) == app,
+                          case .trash(_, let expected) = bundle.operation, try Trash().identity(app.url) == expected
+                    else { throw HarborError("Приложение или исключения изменились. Обновите список.") }
+                }
+                return (result as Findings?, nil as String?)
+            } catch { return (nil, error.localizedDescription) }
+        }) { result, error in
+            self.message = error
+            self.refreshRunningApps()
+            self.changing = false
+            if result != nil { self.recentExits[app.bundleID.lowercased()] = nil }
+            self.readRules()
+            self.related[app] = result
+            if let result {
+                self.session.publish(result)
+                self.selectBundle(app)
+            } else {
+                self.inspect(app)
+            }
+        }
+    }
+
+    func inspect(_ app: Application, selectDefault: Bool = true) {
         let target = session(for: .applications)
         inspected = app
         target.stop(cancelled: false)
         if page == .applications { selected = [] }
-        if let result = related[app] {
+        // A helper can exit while the application list stays open.
+        if let result = related[app], !result.items.contains(where: { $0.openComponentName != nil }) {
             target.findings = result
-            if page == .applications { selectBundle(app) }
+            if selectDefault && page == .applications { selectBundle(app) }
             return
         }
         target.findings = Findings()
         let shared = apps.contains { $0.id != app.id && $0.bundleID.lowercased() == app.bundleID.lowercased() }
-        target.start({ [inventory] in try inventory.related(to: app, sharedID: shared) }) { result in
+        let id = app.bundleID.lowercased()
+        let exit = recentExits[id]
+        target.start({ [inventory] in
+            try await inventory.inspectComponents(of: app, sharedID: shared, exitedAt: exit)
+        }) { result in
             guard self.inspected == app else { return }
+            if self.recentExits[id] == exit { self.recentExits[id] = nil }
             target.publish(result)
             self.related[app] = target.findings
-            if self.page == .applications { self.selectBundle(app) }
+            if selectDefault && self.page == .applications { self.selectBundle(app) }
         }
     }
 
@@ -694,6 +780,10 @@ final class Model {
                 do { try journal.consolidate(result.receipts) }
                 catch { result.failures.append("Ошибка сохранения истории. \(error.localizedDescription)") }
             }
+            if let app {
+                do { try DockShortcuts.update(after: result, app: app) }
+                catch { result.failures.append(error.localizedDescription) }
+            }
             report.finish(result)
             if report.runtimeUUID != nil, let snapshot = try? resources.runtimeReport() {
                 report.updateRuntime(snapshot)
@@ -719,7 +809,11 @@ final class Model {
             self.status = report.summary
             if report.runtimeUUID != nil || !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
             self.selected = []
-            if self.page == .docker {
+            if let app, self.current == app, !report.success, outcome.receipts.isEmpty {
+                // Discard the failed preview. Never retry a move or select a smaller set on the user's behalf.
+                self.related[app] = nil
+                self.inspect(app, selectDefault: false)
+            } else if self.page == .docker {
                 // Container links can change during confirmation, and removing one image
                 // can change the shared layer sizes of the remaining images.
                 self.reload()
@@ -752,6 +846,7 @@ final class Model {
 
     private func markSnapshotsStale() {
         disk.markStale()
+        related.removeAll()
         volume = Volume.startup()
         for (page, search) in sessions where search.started && page != .history {
             search.stale = true
@@ -767,10 +862,6 @@ final class Model {
         if cacheSummary != nil { updateSummary() }
         apps.removeAll { removed.contains($0.id) }
         if let inspected, removed.contains(inspected.id) { self.inspected = nil }
-        for app in Array(related.keys) {
-            if removed.contains(app.id) { related[app] = nil }
-            else { related[app]?.items.removeAll { removed.contains($0.id) } }
-        }
         // A history read started before the operation could overwrite new receipts.
         let log = session(for: .history)
         if log.busy { log.stop() }
@@ -788,10 +879,12 @@ final class Model {
         guard !changing, !plan.pending.isEmpty else { return }
         changing = true
         status = nil
-        runRestore(title: plan.bundle.lastPathComponent) { [journal] in try plan.perform(journal: journal) }
+        runRestore(title: plan.bundle.lastPathComponent, bundle: plan.records.first) { [journal] in
+            try plan.perform(journal: journal)
+        }
     }
 
-    func runRestore(title: String, action: @Sendable @escaping () throws -> Void) {
+    func runRestore(title: String, bundle: Receipt? = nil, action: @Sendable @escaping () throws -> Void) {
         session.start(scan: false, {
             do { try action(); return "" }
             catch { return error.localizedDescription }
@@ -799,7 +892,7 @@ final class Model {
             self.changing = false
             self.markSnapshotsStale()
             if problem.isEmpty {
-                self.status = "Восстановлено • " + title
+                self.showRestore(title: title, bundle: bundle)
             } else {
                 self.message = problem + "\nПроверьте состояние каждого объекта в истории."
             }
@@ -819,6 +912,7 @@ final class Model {
                 }
                 try Trash().restore(history[index])
                 moved = true
+                history[index].registerRestoredApplication()
                 history[index].restored = true
                 try journal.save(history)
                 return (true, "")
@@ -831,7 +925,7 @@ final class Model {
                 self.history[index].restored = true
             }
             self.markSnapshotsStale()
-            self.status = "Восстановлено • " + receipt.title
+            self.showRestore(title: receipt.title, bundle: receipt)
         }
     }
 

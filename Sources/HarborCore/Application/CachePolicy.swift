@@ -24,23 +24,71 @@ enum CachePolicy {
         return caches.filter(isDirectory)
     }
 
-    /// Keep a staged installer and updater state together. A running updater can
-    /// be waiting for its host to quit even when the download itself is closed.
+    struct Assessment {
+        var blockedReason: String?
+        var recognized = false
+    }
+
     static func protection(_ root: URL) -> String? {
+        assess(root).blockedReason
+    }
+
+    /// The uninstall preset may include a whole directory only after checking
+    /// its contents. Smart Cleanup still offers individual web caches.
+    static func assess(_ root: URL, uninstallScan: Scan? = nil) -> Assessment {
         let name = root.lastPathComponent.lowercased()
-        if name.hasSuffix(".shipit") { return "Обновление" }
-        if name == "ms-playwright" { return "Браузеры" }
-        if ["passkit", "geoservices", "gamekit", "familycircled"].contains(name) { return "Система" }
-        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return "Нет доступа" }
+        if name.hasSuffix(".shipit") { return Assessment(blockedReason: "Обновление") }
+        if name == "ms-playwright" { return Assessment(blockedReason: "Браузеры") }
+        if ["passkit", "geoservices", "gamekit", "familycircled"].contains(name) {
+            return Assessment(blockedReason: "Система")
+        }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path) else {
+            return Assessment(blockedReason: "Нет доступа")
+        }
         let names = Set(files.map { $0.lowercased() })
-        if !names.isDisjoint(with: ["org.sparkle-project.sparkle", "updates"]) { return "Обновление" }
-        if names.contains("clipboard") { return "Буфер обмена" }
+        if !names.isDisjoint(with: ["org.sparkle-project.sparkle", "updates"]) {
+            return Assessment(blockedReason: "Обновление")
+        }
+        if names.contains("clipboard") { return Assessment(blockedReason: "Буфер обмена") }
+        if let scan = uninstallScan, scan.isDirectory, scan.skipped == 0, !scan.containsSpecialEntries {
+            if scan.directoriesOnly { return Assessment() }
+            if containsOnlyCaches(root, files: files) { return Assessment(recognized: true) }
+        }
         if ["com.spotify.client", "steam", "codex", "dia", "chrome"].contains(name) ||
             names.contains(where: { $0.hasPrefix("profile ") }) ||
             !names.isDisjoint(with: ["cookies", "indexeddb", "local storage", "browser", "sessions", "webkit",
                                     "user data", "default", "local state", "session storage"]) ||
-            isDirectory(root.appending(path: "config/htmlcache")) { return "Профиль" }
-        return nil
+            isDirectory(root.appending(path: "config/htmlcache")) { return Assessment(blockedReason: "Профиль") }
+        return Assessment()
+    }
+
+    // Only descend into ancestors of known cache directories. Even a zero-byte
+    // file beside them can be profile data. Empty sibling directories are harmless.
+    private static func containsOnlyCaches(_ root: URL, files: [String]) -> Bool {
+        let caches = Set(webCaches(in: root).map(\.path))
+        let network = files.contains("Cache.db")
+        guard network || !caches.isEmpty else { return false }
+        var pending = [(root, files)]
+        while let (folder, names) = pending.popLast() {
+            for name in names {
+                let entry = folder.appending(component: name)
+                if folder == root {
+                    if network && (networkFiles.contains(name) || name == "async.log") {
+                        var info = stat()
+                        guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+                        continue
+                    }
+                    if network && name == "fsCachedData" && isDirectory(entry) { continue }
+                }
+                guard isDirectory(entry) else { return false }
+                if caches.contains(entry.path) { continue }
+                guard let children = try? FileManager.default.contentsOfDirectory(atPath: entry.path) else { return false }
+                if children.isEmpty { continue }
+                guard caches.contains(where: { $0.hasPrefix(entry.path + "/") }) else { return false }
+                pending.append((entry, children))
+            }
+        }
+        return true
     }
 
     private static func isDirectory(_ url: URL) -> Bool {
@@ -49,12 +97,14 @@ enum CachePolicy {
             url.resolvingSymlinksInPath().path == url.path
     }
 
+    private static let networkFiles: Set<String> = ["Cache.db", "Cache.db-wal", "Cache.db-shm"]
+
     static func application(_ root: URL) -> Risk {
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return .review }
         let names = Set(files)
         var db = stat()
         let networkOnly = names.contains("Cache.db") &&
-            names.isSubset(of: ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData"]) &&
+            names.isSubset(of: networkFiles.union(["fsCachedData"])) &&
             lstat(root.appending(component: "Cache.db").path, &db) == 0 && db.st_mode & S_IFMT == S_IFREG
         return networkOnly ? .cache : .review
     }

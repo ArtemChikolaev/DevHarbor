@@ -61,8 +61,12 @@ struct MainView: View {
                         let warning = recent?.success == false
                         Image(systemName: warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .foregroundStyle(warning ? Color.orange : .teal)
-                        Text(status)
-                        Spacer()
+                        if let bundle = model.restoredBundle {
+                            SpotlightStatus(model: model, receipt: bundle, title: status).id(bundle.id)
+                        } else {
+                            Text(status)
+                            Spacer()
+                        }
                         if let recent { Button("Отчёт") { model.report = recent }.buttonStyle(.link) }
                         Button("Скрыть") { model.status = nil }.buttonStyle(.link)
                     }
@@ -119,6 +123,8 @@ struct MainView: View {
                         Button(model.stopRequested ? "Останавливаем…" : "Остановить после текущего") {
                             model.stopRequested = true
                         }.disabled(model.stopRequested)
+                    } else if model.waitingForExit {
+                        ProgressView("Ждём завершения процессов и записи настроек…")
                     } else {
                         ProgressView(model.page == .xcode && model.xcodePane == .runtimes ?
                                      "Удаляем среду и ждём подтверждения Xcode…" : "Выполняем операцию…")
@@ -126,6 +132,9 @@ struct MainView: View {
                 }.padding(30)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
+        }
+        .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
+            model.refreshRunningApps(apps)
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first, urls.count == 1 else { return false }
@@ -276,5 +285,78 @@ struct Reveal: View {
         } label: {
             Image(systemName: "magnifyingglass").frame(width: 24, height: 24)
         }.buttonStyle(.borderless).help("Показать в Finder").accessibilityLabel("Показать в Finder")
+    }
+}
+
+private struct SpotlightStatus: View {
+    let model: Model
+    let receipt: Receipt
+    let title: String
+    @State private var state: Receipt.SearchStatus?
+    @State private var retryFailed = false
+
+    private var detail: String {
+        switch state {
+        case nil: "Проверяем Spotlight…"
+        case .indexed: "Есть в индексе Spotlight"
+        case .pending where retryFailed: "Не удалось запросить индексацию в Spotlight."
+        case .pending: "В Spotlight пока нет. Индексация может занять несколько минут."
+        case .unavailable: "Не удалось проверить индекс Spotlight."
+        case .missing: "Пакет перемещён или изменился. Обновите список."
+        }
+    }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Text(detail).foregroundStyle(.secondary).font(.callout)
+            }
+            Spacer()
+            if state != .missing {
+                Button("Открыть") { open(reveal: false) }
+                    .disabled(model.busy || model.changing)
+                Button("Показать в Finder") { open(reveal: true) }.buttonStyle(.link)
+            }
+        }
+        .task {
+            let start = ContinuousClock.now
+            var retried = false
+            while !Task.isCancelled {
+                let result = await Task.detached(priority: .utility, operation: { [receipt] in
+                    receipt.spotlightStatus()
+                }).value
+                guard !Task.isCancelled else { return }
+                state = result
+                if result == .indexed || result == .missing { return }
+                let elapsed = start.duration(to: .now)
+                // An immediate import can race the move out of the Trash.
+                // Retry only once, for this same verified bundle, without launching it.
+                if !retried, result == .pending, elapsed >= .seconds(15) {
+                    retried = true
+                    retryFailed = await Task.detached(priority: .utility, operation: { [receipt] in
+                        !receipt.requestSpotlightImport()
+                    }).value
+                }
+                let seconds = elapsed < .seconds(60) ? 2 : (elapsed < .seconds(300) ? 5 : 60)
+                try? await Task.sleep(for: .seconds(seconds))
+            }
+        }
+    }
+
+    private func open(reveal: Bool) {
+        Task {
+            let url = await Task.detached(priority: .userInitiated, operation: { [receipt] in
+                receipt.restoredApplicationURL
+            }).value
+            guard model.restoredBundle?.id == receipt.id, !model.changing else { return }
+            guard let url else { state = .missing; return }
+            if reveal {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init()) }
+                catch { model.message = error.localizedDescription }
+            }
+        }
     }
 }

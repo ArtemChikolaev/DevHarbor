@@ -153,3 +153,42 @@ import Testing
     model.query = "/System/Volumes/Data/Users2"
     #expect(model.visibleResources.isEmpty)
 }
+
+@MainActor
+@Test func dockerRefreshesAfterContainerAppearsDuringConfirmation() async throws {
+    struct LinkedImage: CommandRunning {
+        let id = "sha256:" + String(repeating: "a", count: 64)
+
+        func run(_ tool: Tool, _ args: [String]) throws -> Data {
+            #expect(tool == .docker)
+            if args.starts(with: ["image", "ls"]) {
+                return Data(#"{"ID":"\#(id)","Repository":"demo","Tag":"latest","Size":"2GB"}"#.utf8)
+            }
+            guard args.starts(with: ["system", "df"]) else {
+                Issue.record("Unexpected Docker command \(args)")
+                return Data()
+            }
+            guard args.contains("-v") else { return Data() }
+            return Data(#"{"Images":[{"ID":"\#(id)","Containers":"1","SharedSize":"0B","UniqueSize":"2GB"}]}"#.utf8)
+        }
+    }
+
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cli = LinkedImage()
+    let model = Model(inventory: Inventory(home: dir, roots: [dir]), journal: Journal(directory: dir),
+                      resources: Resources(cli: cli))
+    model.page = .docker
+    model.query = "demo"
+    model.findings.items = [Candidate(title: "demo:latest", subtitle: "", icon: "", bytes: nil,
+                                      risk: .permanent, operation: .image(cli.id))]
+    model.selected = [cli.id]
+    model.perform()
+    for _ in 0..<300 where model.busy || model.changing {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(model.latest?.completed == 0)
+    #expect(model.latest?.issues.first?.contains("контейнер") == true)
+    #expect(model.query == "demo" && model.selected.isEmpty)
+    #expect(model.visibleResources.first?.blockedReason == "Есть контейнеры")
+}

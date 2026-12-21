@@ -361,7 +361,7 @@ final class Model {
     var message: String?
     var status: String?
     private let inventory: Inventory
-    private let resources = Resources()
+    private let resources: Resources
     private let startupControl = StartupControl()
     let journal: Journal
 
@@ -374,10 +374,11 @@ final class Model {
     }
 
     init(inventory: Inventory = Inventory(registeredApps: { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }),
-         journal: Journal = Journal()) {
+         journal: Journal = Journal(), resources: Resources = Resources()) {
         analytics = Analytics(directory: journal.directory, home: inventory.home)
         self.inventory = inventory
         self.journal = journal
+        self.resources = resources
         readRules()
     }
 
@@ -718,7 +719,11 @@ final class Model {
             self.status = report.summary
             if report.runtimeUUID != nil || !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
             self.selected = []
-            if self.page == .xcode && self.xcodePane == .runtimes {
+            if self.page == .docker {
+                // Container links can change during confirmation, and removing one image
+                // can change the shared layer sizes of the remaining images.
+                self.reload()
+            } else if self.page == .xcode && self.xcodePane == .runtimes {
                 let devices = self.session(for: .simulators)
                 if devices.busy { devices.stop() }
                 devices.stale = true

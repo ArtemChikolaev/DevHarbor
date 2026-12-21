@@ -251,10 +251,15 @@ package struct Resources: Sendable {
         case .sdk(let id):
             try sdk.uninstall(item, id: id, willDelete: willDelete)
         case .image(let id):
-            guard item.blockedReason == nil, try docker(summary: false).items.contains(where: {
-                $0.operation == item.operation && $0.title == item.title && $0.blockedReason == nil
-            }) else {
-                throw HarborError("Список образов изменился.")
+            guard item.blockedReason == nil,
+                  let current = try docker(summary: false).items.first(where: { $0.operation == item.operation }) else {
+                throw HarborError("Образ недоступен. Проверьте список Docker.")
+            }
+            if let reason = current.blockedReason {
+                throw HarborError("Удаление заблокировано. \(reason).")
+            }
+            guard current.title == item.title else {
+                throw HarborError("Изменились теги образа. Проверьте список Docker.")
             }
             willDelete()
             _ = try cli.run(.docker, ["image", "rm", "--no-prune", id])

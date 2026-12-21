@@ -91,7 +91,14 @@ package struct SmartCleanup: Sendable {
         for item in input {
             if let previous = byID[item.id] {
                 var kept = item.leftoverID != nil ? item : previous
-                kept.blockedReason = previous.blockedReason ?? item.blockedReason
+                let other = item.leftoverID != nil ? previous : item
+                // The generic cache scan does not know about uninstalls. Only supersede
+                // its updater rule for the same snapshot, never a busy or changed file.
+                if kept.leftoverID != nil, other.junk == .caches, other.blockedReason == CachePolicy.updateBlock {
+                    if kept.revision != other.revision { kept.blockedReason = "Объект изменился" }
+                } else {
+                    kept.blockedReason = previous.blockedReason ?? item.blockedReason
+                }
                 kept.mergedCategories = previous.mergedCategories.union(item.mergedCategories)
                 for entry in [previous, item] {
                     if let category = entry.junk?.rawValue ?? entry.cacheGroup { kept.mergedCategories.insert(category) }

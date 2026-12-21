@@ -138,7 +138,7 @@ package struct JunkFinder: Sendable {
                             }
                             continue
                         }
-                        item.blockedReason = CachePolicy.protection(url) ?? item.blockedReason
+                        item.blockedReason = item.blockedReason ?? CachePolicy.protection(url)
                     }
                     result.items.append(item)
                 } else if depth > 1, isFolder, !name.hasPrefix("."),

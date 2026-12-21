@@ -237,6 +237,11 @@ struct FindingsView: View {
                             }.listStyle(.plain).scrollContentBackground(.hidden)
                         }
                     }
+                    .onChange(of: model.page == .leftovers ? Set(items.compactMap(\.leftoverID)) : [], initial: true) { _, owners in
+                        if owners.count == 1, case .smart(let title, _) = rows.first {
+                            cacheGroups.insert(title)
+                        }
+                    }
                     .id(model.query)
                     .panel().id(model.current?.id ?? model.page.id)
                     HStack {
@@ -529,7 +534,9 @@ struct FindingsView: View {
                             Text(item.subtitle).font(.callout).lineLimit(model.page.isCache || model.page == .applications ? 2 : 1)
                                 .truncationMode(.middle).foregroundStyle(.secondary)
                         }
-                        if model.page == .applications {
+                        if item.leftoverID != nil, let hint = item.leftoverHint {
+                            Text(hint).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        } else if model.page == .applications {
                             Text(item.applicationStatus ?? badge)
                                 .font(.caption.bold()).foregroundStyle(item.blockedReason == nil ? color : .orange)
                                 .lineLimit(2).truncationMode(.middle)
@@ -678,6 +685,16 @@ struct Review: View {
 }
 
 private extension Candidate {
+    var leftoverHint: String? {
+        switch blockedReason {
+        case "Используется": "Закройте программу, которая использует файлы, и нажмите «Обновить»."
+        case "Обновление": "В папке могут быть файлы обновления. Проверьте содержимое в Finder."
+        case "Профиль": "В папке могут быть сеансы и данные сайтов."
+        case "Исключено": "Чтобы разрешить выбор, измените правило в разделе «Исключения»."
+        default: nil
+        }
+    }
+
     var applicationStatus: String? {
         switch blockedReason {
         case "Используется":

@@ -528,3 +528,67 @@ private struct StagedTrash: Recycling {
     #expect(outcome.failures.count == 1)
     #expect(items.dropFirst().allSatisfy { FileManager.default.fileExists(atPath: $0.id) })
 }
+
+@Test func updaterLeftoversRequireManualSelectionAndFreshChecks() async throws {
+    let box = try Sandbox()
+    let owner = "example.notes"
+    let path = "Library/Caches/\(owner).ShipIt"
+    let file = try box.file(path + "/ShipItState.plist")
+    try box.file(path + "/ShipIt_stderr.log")
+    let journal = Journal(directory: box.home)
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let receipt = Receipt(id: UUID(), date: Date(), title: "Test", bytes: 42, original: box.apps.appending(path: "Test.app"),
+                          trashed: staging.appending(path: "Test.app"), identity: nil, batchID: UUID(), bundleID: owner)
+    try journal.save([receipt])
+    let inventory = box.inventory
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), inventory: inventory, journal: journal)
+    let item = try #require(inventory.leftovers([receipt]).items.first)
+    #expect(item.blockedReason == nil && !item.safeForJunkSelection && !item.includeWithApp)
+    #expect(CachePolicy.protection(file.deletingLastPathComponent()) == "Обновление")
+    let generic = try #require(JunkFinder(home: box.home, temporary: []).find(downloads: false, project: nil).items.first)
+    #expect(generic.blockedReason == "Обновление")
+    for pair in [[item, generic], [generic, item]] {
+        let merged = SmartCleanup.unique(pair)
+        #expect(merged.count == 1 && merged.first?.leftoverID == owner)
+        #expect(merged.first?.blockedReason == nil && merged.first?.safeForJunkSelection == false)
+    }
+
+    let installed = try inventory.application(at: box.bundle("Reinstalled"))
+    #expect(try inventory.leftovers([receipt]).items.isEmpty)
+    #expect(try inventory.related(to: installed, sharedID: false).items.first { $0.id == item.id }?.blockedReason == "Обновление")
+    #expect(await cleanup.perform([item]).completedIDs.isEmpty)
+    try FileManager.default.removeItem(at: installed.url)
+    let handle = try FileHandle(forReadingFrom: file)
+    #expect(try inventory.leftovers([receipt]).items.first?.blockedReason == "Используется")
+    #expect(await cleanup.perform([item]).completedIDs.isEmpty)
+    try handle.close()
+    try box.file(path + "/updates/staged")
+    #expect(await cleanup.perform([item]).completedIDs.isEmpty)
+    let refreshed = try #require(inventory.leftovers([receipt]).items.first)
+    #expect(SmartCleanup.unique([generic, refreshed]).first?.blockedReason == "Объект изменился")
+    #expect(ExclusionPolicy([.file(file)]).excludes(refreshed))
+    let outcome = await cleanup.perform([refreshed])
+    let moved = try #require(outcome.receipts.first)
+    #expect(moved.original?.path == item.id && !FileManager.default.fileExists(atPath: file.path))
+    try Trash(home: box.home).restore(moved)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+}
+
+@Test func leftoverUpdateExceptionPreservesOtherProtections() throws {
+    let box = try Sandbox()
+    let receipt = Receipt(id: UUID(), date: Date(), title: "Test", bytes: 42, original: box.apps.appending(path: "Test.app"),
+                          trashed: nil, identity: nil, bundleID: "example.notes")
+    let root = "Library/Caches/example.notes.ShipIt/"
+    try box.file(root + "ShipItState.plist")
+    let link = box.home.appending(path: root + "link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: box.apps)
+    #expect(try box.inventory.leftovers([receipt]).items.first?.blockedReason != nil)
+    try FileManager.default.removeItem(at: link)
+    try box.file(root + "Cookies")
+    #expect(try box.inventory.leftovers([receipt]).items.first?.blockedReason == "Профиль")
+    try box.file(root + "Clipboard/data")
+    #expect(try box.inventory.leftovers([receipt]).items.first?.blockedReason == "Буфер обмена")
+    try box.file(root + ".git/config")
+    #expect(try box.inventory.leftovers([receipt]).items.first?.blockedReason == "Есть чужие файлы или Git")
+}

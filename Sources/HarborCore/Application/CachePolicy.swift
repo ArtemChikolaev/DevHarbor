@@ -29,15 +29,17 @@ enum CachePolicy {
         var recognized = false
     }
 
+    static let updateBlock = "Обновление"
+
     static func protection(_ root: URL) -> String? {
         assess(root).blockedReason
     }
 
     /// The uninstall preset may include a whole directory only after checking
     /// its contents. Smart Cleanup still offers individual web caches.
-    static func assess(_ root: URL, uninstallScan: Scan? = nil) -> Assessment {
+    static func assess(_ root: URL, uninstallScan: Scan? = nil, orphanedShipIt: Bool = false) -> Assessment {
         let name = root.lastPathComponent.lowercased()
-        if name.hasSuffix(".shipit") { return Assessment(blockedReason: "Обновление") }
+        if name.hasSuffix(".shipit") && !orphanedShipIt { return Assessment(blockedReason: updateBlock) }
         if name == "ms-playwright" { return Assessment(blockedReason: "Браузеры") }
         if ["passkit", "geoservices", "gamekit", "familycircled"].contains(name) {
             return Assessment(blockedReason: "Система")
@@ -46,8 +48,8 @@ enum CachePolicy {
             return Assessment(blockedReason: "Нет доступа")
         }
         let names = Set(files.map { $0.lowercased() })
-        if !names.isDisjoint(with: ["org.sparkle-project.sparkle", "updates"]) {
-            return Assessment(blockedReason: "Обновление")
+        if !orphanedShipIt && !names.isDisjoint(with: ["org.sparkle-project.sparkle", "updates"]) {
+            return Assessment(blockedReason: updateBlock)
         }
         if names.contains("clipboard") { return Assessment(blockedReason: "Буфер обмена") }
         if let scan = uninstallScan, scan.isDirectory, scan.skipped == 0, !scan.containsSpecialEntries {

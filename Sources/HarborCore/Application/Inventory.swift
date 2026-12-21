@@ -104,13 +104,19 @@ package struct Inventory: Sendable {
         }
     }
 
-    private func cacheAssessment(_ url: URL, scan: Scan, uninstall: Bool) -> CachePolicy.Assessment? {
+    private func cacheAssessment(_ url: URL, scan: Scan, uninstall: Bool,
+                                 absentOwner: String?) -> CachePolicy.Assessment? {
         guard url.deletingLastPathComponent().path == home.appending(path: "Library/Caches").path else { return nil }
         guard scan.isDirectory else { return CachePolicy.Assessment() }
-        return CachePolicy.assess(url, uninstallScan: uninstall ? scan : nil)
+        // Only the dedicated updater directory of a verified absent app qualifies.
+        // An ordinary app cache containing an Updates folder may hold unrelated data.
+        let shipIt = absentOwner.map { url.lastPathComponent == $0 + ".ShipIt" } ?? false
+        if shipIt && scan.containsSpecialEntries { return .init(blockedReason: "Ссылки или специальные файлы") }
+        return CachePolicy.assess(url, uninstallScan: uninstall ? scan : nil, orphanedShipIt: shipIt)
     }
 
-    private func collect(_ rules: [Rule], uninstall: Bool = false, open: OpenFiles? = nil) throws -> Findings {
+    private func collect(_ rules: [Rule], uninstall: Bool = false, open: OpenFiles? = nil,
+                         absentOwner: String? = nil) throws -> Findings {
         let scanner: any Measuring = open.map { DiskScanner(checking: $0) } ?? meter
         var result = Findings()
         var seen = Set<Identity>()
@@ -126,7 +132,7 @@ package struct Inventory: Sendable {
                 guard scan.skipped == 0 else { throw HarborError("Часть файлов недоступна.") }
                 if scan.bytes > 0 || uninstall {
                     var risk = rule.risk
-                    let cache = cacheAssessment(url, scan: scan, uninstall: uninstall)
+                    let cache = cacheAssessment(url, scan: scan, uninstall: uninstall, absentOwner: absentOwner)
                     var include = rule.includeWithApp
                     if CachePolicy.isDerived(url, home: home) { risk = CachePolicy.derivedData(url) }
                     if rule.includeWithApp, let cache {
@@ -137,7 +143,7 @@ package struct Inventory: Sendable {
                     let block = scan.cleanupBlock ?? cache?.blockedReason
                     result.items.append(Candidate(title: rule.title, subtitle: note, icon: rule.icon,
                                                   bytes: scan.bytes, risk: risk, operation: .trash(url, key),
-                                                  mergedCategories: Self.sharedCategories(rule.path),
+                                                  leftoverID: absentOwner, mergedCategories: Self.sharedCategories(rule.path),
                                                   activity: .modified(scan.newestModification),
                                                   cacheGroup: rule.group, includeWithApp: include && block == nil,
                                                   blockedReason: block,
@@ -217,7 +223,7 @@ package struct Inventory: Sendable {
     func isCache(_ url: URL) -> Bool { Self.knownCache(url, home: home) }
 
     func checkContents(_ item: Candidate, at url: URL, open: OpenFiles, uninstall: Bool = false,
-                       retryBusy: Bool = true) throws {
+                       retryBusy: Bool = true, absentOwner: String? = nil) throws {
         guard case .trash(_, let expected) = item.operation, try trash.identity(url) == expected else {
             throw HarborError("Объект изменился. Обновите список.")
         }
@@ -225,7 +231,7 @@ package struct Inventory: Sendable {
             throw HarborError(reason)
         }
         let scan = try DiskScanner(checking: open).size(url)
-        let cache = cacheAssessment(url, scan: scan, uninstall: uninstall)
+        let cache = cacheAssessment(url, scan: scan, uninstall: uninstall, absentOwner: absentOwner)
         if let reason = scan.cleanupBlock ?? cache?.blockedReason {
             if reason == "Используется", let file = scan.firstOpenName {
                 if uninstall && retryBusy {
@@ -417,12 +423,8 @@ extension Inventory {
         result.notes = ["Проверяются удаления с версии 1.1.0. Совпадение ID не подтверждает, что данные больше не нужны."]
         let open = try OpenFiles()
         for id in ids {
-            let matches = try collect(Self.dataRules(id), open: open)
-            result.items += matches.items.map { value in
-                var item = value
-                item.leftoverID = id
-                return item
-            }
+            let matches = try collect(Self.dataRules(id), open: open, absentOwner: id)
+            result.items += matches.items
             result.notes += matches.notes
         }
         return result
@@ -459,7 +461,7 @@ extension Inventory {
               try absentOwners(records).contains(owner) else {
             throw HarborError("Не удалось подтвердить отсутствие приложения \(owner). Обновите результаты.")
         }
-        try checkContents(item, at: url, open: OpenFiles())
+        try checkContents(item, at: url, open: OpenFiles(), absentOwner: owner)
     }
 
     package func startupItems(control: StartupControl = StartupControl()) throws -> Findings {

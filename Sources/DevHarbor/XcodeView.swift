@@ -28,7 +28,7 @@ struct XcodeView: View {
                 Picker("Раздел Xcode", selection: $model.xcodePane) {
                     ForEach(XcodePane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
-                Button("Симуляторы") { model.selectedRuntime = nil; model.navigate(.simulators) }
+                Button("Симуляторы") { model.showDevices() }
             }
             if model.cancelled {
                 Placeholder(icon: "stop.circle", title: "Поиск отменён", detail: "Нажмите «Обновить», чтобы начать заново.")

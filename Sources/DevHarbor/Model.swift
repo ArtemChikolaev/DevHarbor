@@ -117,13 +117,15 @@ final class Model {
         confirmation = true
     }
 
-    func showDevices(_ identifier: String, missing: Bool = false) {
+    func showDevices(_ identifier: String? = nil, missing: Bool = false) {
+        guard !changing, !confirmation else { return }
         navigate(.simulators)
+        selected = []
         selectedRuntime = identifier
         query = ""
         age = .all
         missingOnly = missing
-        if missing || stale || cancelled { reload() }
+        if !busy && (missing || stale || cancelled) { reload() }
     }
     private let sessions = Dictionary(uniqueKeysWithValues: Page.allCases.map { ($0, SearchSession()) })
     private func session(for page: Page) -> SearchSession {
@@ -165,6 +167,30 @@ final class Model {
     var missingOnly: Bool {
         get { page == .simulators && runtimeMissing }
         set { runtimeMissing = newValue; filtersChanged() }
+    }
+
+    var hasFilters: Bool {
+        !query.isEmpty || age != .all ||
+        (page == .simulators && (missingOnly || selectedRuntime != nil)) ||
+        (page == .android && androidPane != .all) ||
+        (page == .junk && (hideRecent || smartFilter != .all || activeProfile != nil))
+    }
+
+    func resetFilters() {
+        selected = []
+        query = ""
+        age = .all
+        switch page {
+        case .simulators:
+            selectedRuntime = nil
+            missingOnly = false
+        case .android: androidPane = .all
+        case .junk:
+            hideRecent = false
+            smartFilter = .all
+            activeProfile = nil
+        default: break
+        }
     }
     var volume = Volume.startup()
     var cacheSummary: [CacheSection]?
@@ -260,7 +286,7 @@ final class Model {
         if query.isEmpty && !missingOnly && !hideRecent && age == .all { return items }
         let now = Date()
         let searchPath: String?
-        if page == .junk && (query.hasPrefix("/") || query.hasPrefix("~/") || query == "~") {
+        if query.hasPrefix("/") || query.hasPrefix("~/") || query == "~" {
             var path = (query as NSString).expandingTildeInPath
             while path.last == "/" && path != "/" { path.removeLast() }
             searchPath = comparisonPath(path)
@@ -279,12 +305,14 @@ final class Model {
         if let path {
             func intersects(_ url: URL) -> Bool {
                 let candidate = comparisonPath(url.path)
+                if page != .junk { return candidate.localizedCaseInsensitiveContains(path) }
                 return path == "/" || candidate == path || candidate.hasPrefix(path + "/") || path.hasPrefix(candidate + "/")
             }
             return item.url.map(intersects) == true || item.managedPaths.contains(where: intersects)
         }
         return [item.title, item.subtitle, item.id, item.cacheGroup, item.leftoverID, item.smartSource?.rawValue]
             .contains { $0?.localizedCaseInsensitiveContains(query) == true }
+            || item.managedPaths.contains { $0.path.localizedCaseInsensitiveContains(query) }
     }
 
     func selectVisible(where include: (Candidate) -> Bool) {
@@ -813,9 +841,9 @@ final class Model {
                 // Discard the failed preview. Never retry a move or select a smaller set on the user's behalf.
                 self.related[app] = nil
                 self.inspect(app, selectDefault: false)
-            } else if self.page == .docker {
-                // Container links can change during confirmation, and removing one image
-                // can change the shared layer sizes of the remaining images.
+            } else if [.docker, .android, .simulators].contains(self.page) {
+                // Refresh even after failed validation: devices can start while
+                // reviewing, and deleting an AVD may free its system image.
                 self.reload()
             } else if self.page == .xcode && self.xcodePane == .runtimes {
                 let devices = self.session(for: .simulators)
@@ -879,7 +907,9 @@ final class Model {
         guard !changing, !plan.pending.isEmpty else { return }
         changing = true
         status = nil
-        runRestore(title: plan.bundle.lastPathComponent, bundle: plan.records.first) { [journal] in
+        let bundle = plan.records.first.flatMap { $0.restored ? nil : $0 }
+        let title = bundle == nil ? "компоненты • " + plan.bundle.lastPathComponent : plan.bundle.lastPathComponent
+        runRestore(title: title, bundle: bundle) { [journal] in
             try plan.perform(journal: journal)
         }
     }
@@ -906,9 +936,9 @@ final class Model {
         session.start(scan: false, { [journal] in
             var moved = false
             do {
-                var history = try journal.load()
-                guard let index = history.firstIndex(where: { $0.id == receipt.id }) else {
-                    throw HarborError("Запись больше недоступна.")
+                var history = try journal.loadForRestore()
+                guard let index = history.firstIndex(of: receipt) else {
+                    throw HarborError("Запись изменилась или больше недоступна. Обновите историю.")
                 }
                 try Trash().restore(history[index])
                 moved = true

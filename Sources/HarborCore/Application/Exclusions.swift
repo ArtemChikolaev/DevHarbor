@@ -47,6 +47,7 @@ package enum Exclusion: Codable, Hashable, Sendable {
 }
 
 package struct ExclusionPolicy: Sendable {
+    let rules: [Exclusion]
     private var paths = Set<String>()
     private var ancestors = Set<String>()
     private var bundles = Set<String>()
@@ -54,6 +55,7 @@ package struct ExclusionPolicy: Sendable {
     private var categories = Set<String>()
 
     package init(_ rules: [Exclusion]) {
+        self.rules = rules
         for rule in rules {
             switch rule {
             case .path(let path): paths.insert(comparisonPath(path).lowercased())

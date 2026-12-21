@@ -172,3 +172,51 @@ private func candidate(_ url: URL) throws -> Candidate {
     let saved = try journal.load()
     #expect(saved.count == 2 && Set(saved.map(\.id)) == Set(rows.map(\.id)))
 }
+
+@Test func categoryProtectionFollowsSharedCachesAcrossScans() throws {
+    let box = try Sandbox()
+    try box.file(".gradle/wrapper/dists/gradle-8.5-bin/file")
+    try box.file("Library/Caches/go-build/object")
+    try box.file("Library/Developer/Xcode/DerivedData/ModuleCache.noindex/object")
+    let tools = try box.inventory.tools().items
+    let caches = try box.inventory.caches().items
+    let smart = try JunkFinder(home: box.home, temporary: []).find(downloads: false, project: nil).items
+    for (name, categories) in [
+        ("gradle-8.5-bin", ["JVM и Android", "Gradle · Дистрибутивы"]),
+        ("go-build", ["Go", JunkKind.packages.rawValue]),
+        ("ModuleCache.noindex", ["Xcode · Derived Data", JunkKind.derived.rawValue])
+    ] {
+        let matches = (tools + caches + smart).filter { $0.url?.lastPathComponent == name }
+        #expect(matches.count >= 2)
+        for group in categories {
+            let policy = ExclusionPolicy([.category(group)])
+            for item in matches { #expect(policy.excludes(item), "Missing protection for \(name) via \(group) in \(item.title)") }
+        }
+    }
+}
+
+@Test func uninstallRespectsExcludedCacheAndLogCategories() throws {
+    let box = try Sandbox()
+    let app = try box.inventory.application(at: box.bundle("Notes"))
+    try box.file("Library/Caches/example.notes/Cache.db")
+    try box.file("Library/Logs/example.notes/test.log")
+    let items = try box.inventory.related(to: app, sharedID: false).items
+    let policy = ExclusionPolicy([.category(JunkKind.caches.rawValue), .category(JunkKind.logs.rawValue)])
+    #expect(items.filter { !policy.excludes($0, app: app) }.map(\.id) == [app.id])
+}
+
+@Test func duplicateFileReceiptCannotStartPartialRestore() throws {
+    let box = try Sandbox()
+    let journal = Journal(directory: box.home)
+    let id = UUID()
+    try box.directory(box.home.appending(path: "Library"))
+    let records = try ["one", "two"].map { name in
+        let file = try box.file(".Trash/\(name)")
+        return Receipt(id: UUID(), date: Date(), title: name, bytes: 42, original: box.home.appending(path: "Library/\(name)"),
+                       trashed: file, identity: try Trash().identity(file), batchID: id)
+    }
+    let plan = try #require(FileRestore(HistoryOperation.group(records)[0], home: box.home))
+    try journal.save([records[0], records[0]])
+    #expect(throws: HarborError.self) { try plan.perform(Set(records.map(\.id)), journal: journal) }
+    #expect(records.allSatisfy { !$0.isBackInPlace })
+}

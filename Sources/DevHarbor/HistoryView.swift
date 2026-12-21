@@ -76,7 +76,7 @@ struct HistoryView: View {
                                             let missing = plan.pending.filter { model.restoreStates[$0.id] == .missing }.count
                                             Text(missing == 0 ? "Осталось вернуть: \(plan.pending.count)" : "Нет в Корзине: \(missing)")
                                                 .foregroundStyle(.secondary)
-                                            Button("Восстановить приложение…") { restoring = plan }
+                                            Button(plan.records[0].restored ? "Вернуть оставшиеся…" : "Восстановить приложение…") { restoring = plan }
                                                 .buttonStyle(.borderedProminent).disabled(missing > 0)
                                         } else if let plan = FileRestore(operation), plan.records.count > 1 {
                                             Button("Выбрать для возврата…") { files = plan }
@@ -97,7 +97,7 @@ struct HistoryView: View {
         .sheet(item: $files) { plan in FileRestoreView(model: model, plan: plan) }
         .sheet(item: $restoring) { plan in
             VStack(alignment: .leading, spacing: 16) {
-                Text("Восстановить \(plan.bundle.deletingPathExtension().lastPathComponent)?")
+                Text(plan.records[0].restored ? "Вернуть оставшиеся компоненты?" : "Восстановить \(plan.bundle.deletingPathExtension().lastPathComponent)?")
                     .font(.title2.bold())
                 Text("DevHarbor проверит исходные пути и вернёт объекты без замены существующих файлов. Для защищённых объектов Finder может запросить пароль администратора.")
                     .fixedSize(horizontal: false, vertical: true)
@@ -171,6 +171,9 @@ struct HistoryView: View {
             if record.restored { Text("Восстановлено").foregroundStyle(.teal) }
             else if model.restoreStates[record.id] == .missing {
                 Text("Нет в Корзине").foregroundStyle(.secondary)
+            } else if record.isLaunchItem && record.trashed != nil {
+                Text("Вместе с приложением").foregroundStyle(.secondary)
+                    .help("Восстановление приложения проверяет связь службы с пакетом и возвращает её последней.")
             } else if let file = record.trashed, model.restoreStates[record.id] == .finder {
                 Button("В Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                     .help("Восстановите файл через Finder. Могут потребоваться права администратора")

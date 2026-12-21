@@ -192,3 +192,42 @@ import Testing
     #expect(model.query == "demo" && model.selected.isEmpty)
     #expect(model.visibleResources.first?.blockedReason == "Есть контейнеры")
 }
+
+@MainActor
+@Test func developerSearchIncludesManagedPathsAndHomeAbbreviation() {
+    let model = isolatedModel()
+    model.page = .android
+    let device = Candidate(title: "Demo", subtitle: "", icon: "", bytes: 42, risk: .permanent,
+                           operation: .android("Demo"), managedPaths: [.homeDirectory.appending(path: ".android/avd/Demo.avd")])
+    let other = Candidate(title: "NDK", subtitle: "", icon: "", bytes: 42, risk: .permanent, operation: .sdk("ndk;34"))
+    model.findings.items = [device, other]
+    model.selectVisible { _ in true }
+    for query in ["~/.android/avd", "/System/Volumes/Data" + URL.homeDirectory.path + "/.android", "Demo.avd"] {
+        model.query = query
+        #expect(model.chosen.map(\.id) == [device.id])
+        #expect(model.visibleResources.map(\.id) == [device.id])
+    }
+}
+
+@MainActor
+@Test func resetEmptyResultsClearsOnlyCurrentFiltersAndNeverReselects() {
+    let model = isolatedModel()
+    model.page = .android
+    model.androidPane = .images
+    model.query = "Android"
+    model.page = .simulators
+    model.findings.items = [Candidate(title: "Phone", subtitle: "", icon: "", bytes: 42, risk: .permanent,
+                                     operation: .simulator(UUID()), runtimeID: "iOS")]
+    model.selectVisible { _ in true }
+    model.missingOnly = true
+    model.selectedRuntime = "other"
+    model.query = "none"
+    model.age = .old
+    #expect(model.hasFilters && model.visibleResources.isEmpty)
+    model.showDevices()
+    #expect(!model.hasFilters && model.selected.isEmpty && model.visibleResources.count == 1)
+    model.page = .android
+    #expect(model.hasFilters && model.query == "Android" && model.androidPane == .images)
+    model.resetFilters()
+    #expect(!model.hasFilters && model.androidPane == .all)
+}

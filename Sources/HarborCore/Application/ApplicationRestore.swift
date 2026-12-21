@@ -77,7 +77,9 @@ package struct ApplicationRestore: Identifiable, Sendable {
     package func perform(journal: Journal) throws {
         var history = try journal.loadForRestore()
         let indices = history.indices.filter { history[$0].batchID == id }
-        guard indices.count == records.count, indices.allSatisfy({ records.contains(history[$0]) }) else {
+        let preview = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        guard indices.count == records.count, Set(indices.map { history[$0].id }) == Set(preview.keys),
+              indices.allSatisfy({ preview[history[$0].id] == history[$0] }) else {
             throw HarborError("Состав операции изменился. Обновите историю.")
         }
         try preflight()
@@ -93,7 +95,8 @@ package struct ApplicationRestore: Identifiable, Sendable {
             if finder {
                 try FinderTrash.restore(source, to: target)
             } else {
-                try trash.restore(record)
+                // validate() checked both paths and, for launch items, the owning application.
+                try FileManager.default.moveItem(at: source, to: target)
             }
             guard record.isBackInPlace, let index = indices.first(where: { history[$0].id == record.id }) else {
                 throw HarborError("Проверьте возвращённый объект в Finder.")
@@ -156,8 +159,8 @@ package extension Receipt {
     }
 
     var isLaunchItem: Bool {
-        guard let url = original, url.pathExtension == "plist" else { return false }
-        return ["LaunchDaemons", "LaunchAgents"].contains(url.deletingLastPathComponent().lastPathComponent)
+        guard let url = original, url.pathExtension.lowercased() == "plist" else { return false }
+        return ["launchdaemons", "launchagents"].contains(url.deletingLastPathComponent().lastPathComponent.lowercased())
     }
 }
 

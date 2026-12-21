@@ -20,10 +20,12 @@ package struct FileRestore: Identifiable, Sendable {
         var history = try journal.loadForRestore()
         let chosen = records.filter { selection.contains($0.id) }
         let indices = history.indices.filter { selection.contains(history[$0].id) }
+        let preview = Dictionary(chosen.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard !selection.isEmpty, indices.count == selection.count, chosen.count == selection.count,
+              preview.count == selection.count, Set(indices.map { history[$0].id }) == selection,
               Set(chosen.compactMap { $0.original?.path.lowercased() }).count == selection.count,
               Set(chosen.compactMap(\.identity)).count == selection.count,
-              indices.allSatisfy({ chosen.contains(history[$0]) }) else {
+              indices.allSatisfy({ preview[history[$0].id] == history[$0] }) else {
             throw HarborError("Состав операции изменился. Обновите историю.")
         }
         try journal.prepare()

@@ -506,3 +506,25 @@ private struct StagedTrash: Recycling {
     try FileManager.default.removeItem(at: url)
     #expect(receipt.spotlightStatus() == .missing)
 }
+
+@Test func exclusionsChangedDuringBatchStopRemainingMoves() async throws {
+    let box = try Sandbox()
+    let journal = Journal(directory: box.home)
+    try journal.prepare()
+    let staging = box.home.appending(path: ".Trash")
+    try box.directory(staging)
+    let items = try ["one", "two", "three"].map { name in
+        let url = try box.file("Library/Caches/" + name)
+        return Candidate(title: name, subtitle: "", icon: "", bytes: nil, risk: .cache,
+                         operation: .trash(url, try Trash().identity(url)))
+    }
+    let cleanup = Cleanup(trash: StagedTrash(box: staging), journal: journal)
+    let outcome = await cleanup.perform(items, record: { receipt in
+        try journal.record(receipt)
+        if receipt.title == "one" { try journal.saveExclusions([.item(items[1])], replacing: []) }
+    })
+    #expect(outcome.completedIDs == [items[0].id])
+    #expect(outcome.uncertain.isEmpty)
+    #expect(outcome.failures.count == 1)
+    #expect(items.dropFirst().allSatisfy { FileManager.default.fileExists(atPath: $0.id) })
+}

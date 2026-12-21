@@ -106,7 +106,7 @@ struct FindingsView: View {
                         Button("Выбрать без среды") { model.selectVisible { $0.missingRuntime } }
                             .disabled(!items.contains { $0.missingRuntime && $0.blockedReason == nil })
                     }
-                    Button("Все среды") { model.selected = []; model.selectedRuntime = nil; model.missingOnly = false }
+                    Button("Все среды") { model.resetFilters() }
                 }
             }
             if model.scopeChanged {
@@ -173,7 +173,13 @@ struct FindingsView: View {
                     }
                 }
                 if items.isEmpty {
-                    Placeholder(icon: "tray", title: "Нет подходящих объектов", detail: emptyDetail)
+                    let filtered = model.hasFilters && !model.findings.items.isEmpty
+                    VStack(spacing: 0) {
+                        Placeholder(icon: filtered ? "magnifyingglass" : "tray",
+                                    title: filtered ? "Нет совпадений" : "Нет подходящих объектов", detail: emptyDetail)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if filtered { Button("Сбросить фильтры") { model.resetFilters() } }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     if model.page == .android {
                         AndroidSummary(items: items)
@@ -318,6 +324,8 @@ struct FindingsView: View {
         if model.page == .projects && model.projectFolders.isEmpty { return "Добавьте одну или несколько папок с проектами." }
         if model.page == .junk && model.query.hasPrefix("/") { return "В этом пути нет распознанных объектов. Проверьте папки проектов и параметры поиска." }
         if !model.query.isEmpty || model.age != .all { return "Измените фильтры или запрос." }
+        if model.missingOnly { return "Симуляторов без среды выполнения не найдено." }
+        if model.page == .simulators && model.selectedRuntime != nil { return "Для выбранной среды нет симуляторов." }
         if model.page == .xcode {
             switch model.xcodePane {
             case .archives: return "В Xcode → Archives не найдены архивы приложений с доступным Info.plist."
@@ -609,8 +617,8 @@ struct Review: View {
                 Text("Убедитесь, что сохранили архивы и dSYM для диагностики сбоев выпущенных версий.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            if model.page == .simulators && picked.contains(where: { $0.missingRuntime }) {
-                Text("Исчезнут приложения и тестовые данные выбранных симуляторов. Системные DMG останутся на диске.")
+            if model.page == .simulators {
+                Text("Исчезнут приложения и тестовые данные выбранных симуляторов. Среды выполнения и системные DMG останутся на диске.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if model.page == .android {

@@ -151,7 +151,7 @@ extension Resources {
         return Array(images.values)
     }
 
-    func requestRuntimeDeletion(_ item: Candidate, willDelete: () -> Void) throws {
+    func requestRuntimeDeletion(_ item: Candidate, willDelete: () throws -> Void) throws {
         let report = try runtimeReport()
         guard case .runtime(let target) = item.operation, item.blockedReason == nil,
               report.registeredIDs?.contains(target.image) == true,
@@ -160,7 +160,7 @@ extension Resources {
               current.managedPaths == item.managedPaths else {
             throw HarborError("Среда или устройства изменились. Проверьте список и завершите работу симуляторов.")
         }
-        willDelete()
+        try willDelete()
         _ = try cli.run(.simulator, ["runtime", "delete", target.image.uuidString])
     }
 

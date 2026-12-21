@@ -92,7 +92,7 @@ package struct SmartCleanup: Sendable {
             if let previous = byID[item.id] {
                 var kept = item.leftoverID != nil ? item : previous
                 kept.blockedReason = previous.blockedReason ?? item.blockedReason
-                kept.mergedCategories = previous.mergedCategories
+                kept.mergedCategories = previous.mergedCategories.union(item.mergedCategories)
                 for entry in [previous, item] {
                     if let category = entry.junk?.rawValue ?? entry.cacheGroup { kept.mergedCategories.insert(category) }
                     if let source = entry.smartSource { kept.mergedCategories.insert(source.rawValue) }

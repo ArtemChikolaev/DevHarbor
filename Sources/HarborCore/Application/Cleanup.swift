@@ -61,6 +61,16 @@ package struct Cleanup: Sendable {
         for (index, item) in items.enumerated() {
             if !(await shouldProceed(index)) { outcome.stopped = true; break }
             var attempted = false
+            var rulesChanged = false
+            // CLI queries and filesystem validation may take seconds. Check the
+            // saved preview again at the last point before each side effect.
+            func willChange() throws {
+                if let journal, (try? journal.exclusions()) != exclusions.rules {
+                    rulesChanged = true
+                    throw HarborError("Изменились или недоступны исключения. Проверьте выбор.")
+                }
+                attempted = true
+            }
             do {
                 if let reason = item.blockedReason { throw HarborError(reason) }
                 if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
@@ -93,7 +103,7 @@ package struct Cleanup: Sendable {
                     }
                     // A large bundle can take seconds to remeasure after the first check.
                     if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
-                    attempted = true
+                    try willChange()
                     if let systemMove, item.id == app?.id || item.risk == .service {
                         destination = try await systemMove(url, key)
                     } else {
@@ -101,7 +111,7 @@ package struct Cleanup: Sendable {
                     }
                     identity = key
                 } else {
-                    try resources.delete(item) { attempted = true }
+                    try resources.delete(item, willDelete: willChange)
                     if case .runtime(let target) = item.operation {
                         try await resources.confirmRuntimeDeletion(target)
                     }
@@ -131,6 +141,7 @@ package struct Cleanup: Sendable {
                     }
                     break
                 }
+                if rulesChanged { break }
             }
         }
         return outcome

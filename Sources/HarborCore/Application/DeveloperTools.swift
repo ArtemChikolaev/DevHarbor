@@ -8,6 +8,7 @@ enum DeveloperTools {
     static let versions = "fvm/versions"
     static let artifacts = "/bin/cache/artifacts"
     static let wrappers = ".gradle/wrapper/dists"
+    static let wrapperGroup = "JVM и Android"
     static let indexes = "Индексы"
     static let dart = "Flutter и Dart"
     static let fixed: [Inventory.Rule] = [
@@ -52,7 +53,7 @@ enum DeveloperTools {
         }
         for name in children(wrappers, home: home) where name.hasPrefix("gradle-") {
             rules.append(.init(wrappers + "/" + name, name, "Gradle Wrapper повторно загрузит эту версию при сборке.",
-                               "shippingbox.fill", .review, group: "JVM и Android"))
+                               "shippingbox.fill", .review, group: wrapperGroup))
         }
         for name in children(cpp, home: home) {
             let path = cpp + "/" + name

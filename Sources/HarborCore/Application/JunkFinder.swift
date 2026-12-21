@@ -324,10 +324,12 @@ package struct JunkFinder: Sendable {
             }
             risk = packageCache?.risk == .cache ? .cache : kind.risk(at: url, modified: modified, now: now)
         }
+        let groups: Set<String> = (kind == .packages || kind == .derived) && url.path.hasPrefix(home.path + "/")
+            ? Inventory.sharedCategories(String(url.path.dropFirst(home.path.count + 1))) : []
         return Candidate(title: title,
                          subtitle: (url.path as NSString).abbreviatingWithTildeInPath,
                          icon: kind.symbol, bytes: bytes, risk: risk,
-                         operation: .trash(url, id), junk: kind, webCacheRoot: webRoot,
+                         operation: .trash(url, id), mergedCategories: groups, junk: kind, webCacheRoot: webRoot,
                          activity: .modified(modified), blockedReason: block ?? (busy ? "Используется" : nil),
                          revision: revision)
     }

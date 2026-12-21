@@ -90,3 +90,24 @@ private struct UninstallFixture {
     #expect(throws: HarborError.self) { try plan.perform(journal: fixture.journal) }
     #expect(!FileManager.default.fileExists(atPath: fixture.app.path))
 }
+
+@Test func launchAgentRequiresValidatedApplicationRestore() throws {
+    let fixture = try UninstallFixture()
+    let plan = try fixture.plan()
+    let agent = try #require(plan.pending.first { $0.isLaunchItem })
+    let trash = Trash(home: fixture.box.home)
+    #expect(throws: HarborError.self) { try trash.restore(agent) }
+    #expect(!FileManager.default.fileExists(atPath: fixture.agent.path))
+    try plan.perform(journal: fixture.journal)
+    #expect(agent.isBackInPlace)
+}
+
+@Test func duplicatedReceiptCannotReplaceMissingComponentAfterPreview() throws {
+    let fixture = try UninstallFixture()
+    let plan = try fixture.plan()
+    var modified = plan.records
+    modified[1] = modified[0]
+    try fixture.journal.save(modified)
+    #expect(throws: HarborError.self) { try plan.perform(journal: fixture.journal) }
+    #expect(plan.records.allSatisfy { !$0.isBackInPlace })
+}

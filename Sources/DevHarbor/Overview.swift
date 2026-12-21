@@ -28,7 +28,7 @@ struct Overview: View {
                             metric("Доступно", volume.available, .teal)
                             metric("Всего", volume.capacity, .secondary)
                         }
-                        Text("Свободно \(volume.free.size) • macOS может освободить ещё \(volume.purgeable.size)")
+                        Text("В доступное место входят \(volume.free.size) свободного места и \(volume.purgeable.size), которые macOS может освободить.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button { model.navigate(.disk) } label: {
@@ -66,9 +66,12 @@ struct Overview: View {
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             }
+                        } else if model.cancelled {
+                            Placeholder(icon: "stop.circle", title: "Поиск кэшей отменён")
+                            Button("Проверить кэши") { model.reload() }
                         } else {
                             Placeholder(icon: "hammer", title: model.busy ? "Считаем размер…" : "Нет результатов",
-                                        detail: model.problem ?? "Проверяем известные каталоги инструментов")
+                                        detail: model.problem ?? (model.busy ? "Проверяем каталоги инструментов" : "Нет доступных для очистки объектов."))
                         }
                     }.frame(maxWidth: .infinity, minHeight: 268, alignment: .topLeading).panel(20)
                     VStack(alignment: .leading, spacing: 15) {

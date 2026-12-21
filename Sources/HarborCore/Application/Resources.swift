@@ -215,7 +215,7 @@ package struct Resources: Sendable {
         return lstat(url.path, &info) == -1 && errno == ENOENT
     }
 
-    func delete(_ item: Candidate, willDelete: () -> Void = {}) throws {
+    func delete(_ item: Candidate, willDelete: () throws -> Void = {}) throws {
         switch item.operation {
         case .runtime:
             try requestRuntimeDeletion(item, willDelete: willDelete)
@@ -226,7 +226,7 @@ package struct Resources: Sendable {
             }) else {
                 throw HarborError("Состояние симулятора или его среды изменилось. Обновите список.")
             }
-            willDelete()
+            try willDelete()
             _ = try cli.run(.simulator, ["delete", uuid.uuidString])
             let data = try cli.run(.simulator, ["list", "devices", "-j"])
             guard try !JSONDecoder().decode(Devices.self, from: data).devices.values.contains(where: {
@@ -240,7 +240,7 @@ package struct Resources: Sendable {
                   current.bytes == item.bytes else {
                 throw HarborError("AVD изменился, запущен или недоступен. Обновите список.")
             }
-            willDelete()
+            try willDelete()
             _ = try cli.run(.android, ["delete", "avd", "-n", name])
             let base = home.appending(path: ".android/avd")
             guard try !deviceNames().contains(name),
@@ -261,7 +261,7 @@ package struct Resources: Sendable {
             guard current.title == item.title else {
                 throw HarborError("Изменились теги образа. Проверьте список Docker.")
             }
-            willDelete()
+            try willDelete()
             _ = try cli.run(.docker, ["image", "rm", "--no-prune", id])
             guard try !listedImages().contains(where: { $0.ID == id }) else {
                 throw HarborError("Docker не подтвердил удаление образа. Обновите список.")

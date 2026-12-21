@@ -76,7 +76,7 @@ struct ExclusionsView: View {
                 Spacer()
                 Text("Правил: \(model.rules.count)").foregroundStyle(.secondary)
             }.disabled(model.rulesError != nil)
-            Text("Защита пути действует на вложенные объекты и запрещает перенос всей родительской папки. Категории относятся к результатам соответствующего раздела.")
+            Text("Защита пути распространяется на вложенные объекты и родительские папки. Исключения общих кэшей действуют во всех разделах.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error = model.rulesError {
                 Placeholder(icon: "exclamationmark.shield", title: "Очистка приостановлена", detail: error)

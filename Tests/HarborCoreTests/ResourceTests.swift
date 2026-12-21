@@ -315,3 +315,22 @@ private struct FakeCLI: CommandRunning {
     #expect(throws: HarborError.self) { try engine.delete(current) }
     #expect(try engine.android().items.first?.blockedReason != nil)
 }
+
+@Test func changedRulesDuringSimulatorRecheckPreventDeleteCommand() async throws {
+    let box = try Sandbox()
+    let journal = Journal(directory: box.home)
+    let id = UUID()
+    let cli = FakeCLI { _, args in
+        guard args == ["list", "devices", "-j"] else {
+            Issue.record("Unexpected modifying command")
+            throw HarborError("Unexpected command")
+        }
+        try journal.saveExclusions([.resource(id.uuidString)], replacing: [])
+        return #"{"devices":{"iOS-26":[{"name":"Phone","state":"Shutdown","udid":"\#(id.uuidString)"}]}}"#
+    }
+    let item = Candidate(title: "Phone", subtitle: "", icon: "", bytes: nil, risk: .permanent,
+                         operation: .simulator(id), runtimeID: "iOS-26")
+    let result = await Cleanup(resources: Resources(cli: cli, home: box.home), journal: journal).perform([item])
+    #expect(result.uncertain.isEmpty && result.receipts.isEmpty)
+    #expect(result.errors[item.id]?.contains("исключения") == true)
+}

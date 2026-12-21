@@ -43,6 +43,7 @@ final class SearchSession {
         stop(cancelled: false)
         removedIDs.removeAll()
         started = true
+        if scan { updated = nil }
         work = Task {
             guard !Task.isCancelled else { return }
             let job = Task.detached(priority: .userInitiated) {

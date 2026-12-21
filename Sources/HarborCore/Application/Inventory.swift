@@ -56,12 +56,35 @@ package struct Inventory: Sendable {
         packageRules.map { ($0.path, $0.title, $0.risk) }
     }
 
+    // A directory can be offered under different names on several pages.
+    // Attach every applicable exclusion before any scan skips duplicates.
+    static func sharedCategories(_ path: String) -> Set<String> {
+        var groups = Set<String>()
+        if path.hasPrefix("Library/Caches/") { groups.insert(JunkKind.caches.rawValue) }
+        if path.hasPrefix("Library/Logs/") {
+            groups.insert(JunkKind.logs.rawValue)
+            groups.insert(JunkKind.reports.rawValue)
+        }
+        if packageRules.contains(where: { $0.path == path }) { groups.insert(JunkKind.packages.rawValue) }
+        if let group = DeveloperTools.fixed.first(where: { $0.path == path })?.group { groups.insert(group) }
+        if path.hasPrefix(DeveloperTools.wrappers + "/gradle-") {
+            groups.formUnion([DeveloperTools.wrapperGroup, gradleGroup])
+        }
+        if path.hasPrefix("Library/Developer/Xcode/DerivedData/") {
+            groups.formUnion([JunkKind.derived.rawValue, derivedGroup])
+        }
+        return groups
+    }
+
+    private static let gradleGroup = "Gradle · Дистрибутивы"
+    private static let derivedGroup = "Xcode · Derived Data"
+
     private static let rules = packageRules + [
-        Rule("Library/Developer/Xcode/DerivedData", "Xcode · Derived Data", "Индексы пересоздадутся при следующей сборке", "hammer.fill"),
+        Rule("Library/Developer/Xcode/DerivedData", derivedGroup, "Индексы пересоздадутся при следующей сборке", "hammer.fill"),
         Rule("Library/Caches/com.apple.dt.Xcode", "Xcode", "IDE пересоздаст кэш при запуске", "hammer.fill"),
         Rule("Library/Logs/CoreSimulator", "Simulator · Логи", "Исчезнут журналы для диагностики", "iphone"),
         Rule(".npm/_logs", "Node.js · Логи", "Исчезнет история ошибок npm", "doc.text.fill"),
-        Rule(".gradle/wrapper/dists", "Gradle · Дистрибутивы", "Gradle Wrapper заново скачает дистрибутивы", "shippingbox.fill", .data),
+        Rule(DeveloperTools.wrappers, gradleGroup, "Gradle Wrapper заново скачает дистрибутивы", "shippingbox.fill", .data),
         Rule("Library/Caches/JetBrains", "JetBrains", "Можно потерять локальную историю IDE", "terminal.fill", .data),
         Rule("Library/Logs/JetBrains", "JetBrains · Логи", "Исчезнут журналы для диагностики", "doc.text.fill"),
         Rule("Library/Caches/Google/AndroidStudio", "Android Studio", "IDE пересоздаст кэш при запуске", "terminal.fill", .data),
@@ -114,6 +137,7 @@ package struct Inventory: Sendable {
                     let block = scan.cleanupBlock ?? cache?.blockedReason
                     result.items.append(Candidate(title: rule.title, subtitle: note, icon: rule.icon,
                                                   bytes: scan.bytes, risk: risk, operation: .trash(url, key),
+                                                  mergedCategories: Self.sharedCategories(rule.path),
                                                   activity: .modified(scan.newestModification),
                                                   cacheGroup: rule.group, includeWithApp: include && block == nil,
                                                   blockedReason: block,

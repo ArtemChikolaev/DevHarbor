@@ -122,7 +122,7 @@ struct AndroidSDK {
                          sdkVersion: package.version, sdkUsers: users, revision: scan.revision)
     }
 
-    func uninstall(_ item: Candidate, id: String, willDelete: () -> Void) throws {
+    func uninstall(_ item: Candidate, id: String, willDelete: () throws -> Void) throws {
         guard let package = try installed().first(where: { $0.id == id }) else {
             throw HarborError("Пакет SDK больше не установлен.")
         }
@@ -133,7 +133,7 @@ struct AndroidSDK {
               current.activity == item.activity, current.bytes == item.bytes else {
             throw HarborError("Пакет изменился или используется. Обновите список.")
         }
-        willDelete()
+        try willDelete()
         _ = try cli.run(.sdk, ["--uninstall", package.id])
         guard Resources.absent(package.url.appending(path: "package.xml")), try !installed().contains(where: { $0.id == id }) else {
             throw HarborError("SDK Manager не подтвердил удаление пакета. Обновите список.")

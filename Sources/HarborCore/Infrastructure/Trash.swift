@@ -28,6 +28,9 @@ package struct Trash: Recycling {
     }
 
     package func restore(_ receipt: Receipt) throws {
+        guard !receipt.isLaunchItem else {
+            throw HarborError("Используйте восстановление приложения для проверки файла автозапуска.")
+        }
         let (source, target) = try restorePaths(receipt)
         try FileManager.default.moveItem(at: source, to: target)
     }

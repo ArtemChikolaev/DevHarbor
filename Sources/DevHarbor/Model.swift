@@ -5,6 +5,8 @@ import SwiftUI
 enum Page: String, CaseIterable, Identifiable {
     case overview = "Обзор"
     case junk = "Умная очистка"
+    case changes = "Что заняло место?"
+    case profiles = "Профили очистки"
     case disk = "Анализ диска"
     case tools = "Кэши инструментов"
     case projects = "Проекты"
@@ -36,6 +38,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .settings: "gearshape.fill"
         case .overview: "square.grid.2x2.fill"
         case .junk: "sparkles"
+        case .changes: "chart.line.uptrend.xyaxis"
+        case .profiles: "slider.horizontal.3"
         case .disk: "chart.pie.fill"
         case .tools: "wrench.and.screwdriver.fill"
         case .caches: "hammer.fill"
@@ -58,6 +62,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .settings: "Параметры DevHarbor и сведения о приложении"
         case .overview: "Хранилище Mac и инструменты очистки"
         case .junk: "Файлы, проекты, остатки приложений и ресурсы разработки"
+        case .changes: "Сравнение снимков одной папки • данные хранятся на Mac"
+        case .profiles: "Сохранённые условия для умной очистки"
         case .disk: "Изучите содержимое диска или отдельной папки"
         case .tools: "Индексы, пакеты и артефакты сборок • закройте IDE и остановите сборки"
         case .caches: "Перед очисткой завершите сборки и закройте инструменты"
@@ -87,6 +93,9 @@ extension Collection where Element == Candidate {
 @MainActor @Observable
 final class Model {
     var page: Page = .overview
+    let analytics: Analytics
+    var comparisonRoot: String?
+    var activeProfile: CleanupProfile?
     var runtimeReport: RuntimeReport?
     var xcodePane: XcodePane = .runtimes {
         didSet {
@@ -194,7 +203,14 @@ final class Model {
             session.filteredByRules = items
         }
         if page.readOnly { return items.map { var item = $0; item.blockedReason = "Только просмотр"; return item } }
-        if page == .junk { items = items.filter(smartFilter.includes) }
+        if page == .junk {
+            if let profile = activeProfile {
+                let excluded = ExclusionPolicy(profile.excludedPaths.map(Exclusion.path))
+                let now = Date()
+                items = items.filter { profile.matches($0, now: now, exclusions: excluded) }
+            }
+            items = items.filter(smartFilter.includes)
+        }
         if page == .flutter { items = items.filter { $0.cacheGroup == "Flutter и Dart" || $0.title == "Dart Analysis Server" } }
         if page == .xcode { items = items.filter(xcodePane.includes) }
         if page == .android { items = items.filter(androidPane.includes) }
@@ -328,6 +344,7 @@ final class Model {
 
     init(inventory: Inventory = Inventory(registeredApps: { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }),
          journal: Journal = Journal()) {
+        analytics = Analytics(directory: journal.directory, home: inventory.home)
         self.inventory = inventory
         self.journal = journal
         readRules()
@@ -361,7 +378,7 @@ final class Model {
         findings = Findings()
         switch page {
         case .exclusions: readRules()
-        case .settings: break
+        case .settings, .profiles, .changes: break
         case .startup:
             target.start({ [inventory, startupControl] in try inventory.startupItems(control: startupControl) }) { target.publish($0) }
         case .leftovers:
@@ -507,7 +524,9 @@ final class Model {
     }
 
     func findOnDisk(_ url: URL) {
+        activeProfile = nil
         navigate(.junk)
+        selected = []
         smartFilter = .all
         hideRecent = false
         age = .all
@@ -655,6 +674,7 @@ final class Model {
                 if log.busy { log.stop() }
                 log.stale = true
             }
+            if report.completed > 0 { self.analytics.options.lastCleanup = Date() }
             self.reports.insert(report, at: 0)
             self.latest = report
             self.status = report.summary

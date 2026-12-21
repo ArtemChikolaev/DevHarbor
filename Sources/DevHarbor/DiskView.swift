@@ -1,8 +1,12 @@
 import HarborCore
 import SwiftUI
+import QuickLook
 
 struct DiskView: View {
     @Bindable var model: Model
+    @State private var preview: URL?
+    @State private var pointed: URL?
+    @FocusState private var editingExtension: Bool
     private let colors: [Color] = [.blue, .teal, .indigo, .orange, .purple, .pink, .mint, .cyan]
     private let dataVolume = URL(filePath: "/System/Volumes/Data")
 
@@ -27,6 +31,11 @@ struct DiskView: View {
                     Text(root.shortPath).lineLimit(1).truncationMode(.middle).fontWeight(.medium)
                     Reveal(url: root)
                     Spacer()
+                    if let scan = model.disk.scan, !model.disk.stale {
+                        Button("Сохранить снимок") {
+                            model.saveSnapshot(root: root, scan: scan)
+                        }.disabled(model.analytics.saving)
+                    }
                     if model.disk.stale {
                         Label("Данные устарели", systemImage: "clock.arrow.circlepath").foregroundStyle(.orange)
                             .help("После очистки или возврата файлов нажмите «Обновить».")
@@ -53,11 +62,14 @@ struct DiskView: View {
                             detail: "Можно перетащить папку в это окно. Анализ не меняет файлы. Сканирование всего тома данных может занять несколько минут.")
             }
         }
+        .quickLookPreview($preview)
+        .onChange(of: model.disk.root) { pointed = nil; preview = nil }
     }
 
     private func contents(_ scan: Scan) -> some View {
         @Bindable var disk = model.disk
-        let entries = (model.disk.largest ? scan.largest : scan.children).filter { model.age.matches($0.activity) }
+        let source = disk.largest ? scan.largest : scan.children
+        let entries = disk.filter.apply(source, age: model.age)
         return VStack(spacing: 14) {
             if disk.root?.path == dataVolume.path || scan.duplicateClones > 0 {
                 HStack {
@@ -69,7 +81,7 @@ struct DiskView: View {
                 }.font(.callout).foregroundStyle(.secondary)
                     .help("Доли рассчитаны по доступным файлам. Полные клоны учтены один раз в пределах сканирования. Частично общие блоки, снимки и системные данные влияют на точность.")
             }
-            if !model.disk.largest && scan.bytes > 0 {
+            if disk.layout == .chart && scan.bytes > 0 {
                 GeometryReader { geo in
                     HStack(spacing: 0) {
                         ForEach(Array(entries.prefix(colors.count).enumerated()), id: \.element.id) { index, item in
@@ -87,7 +99,9 @@ struct DiskView: View {
                     Text("Содержимое").tag(false)
                     Text("Топ-50 файлов").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                AgePicker(selection: $model.age)
+                Picker("Вид", selection: $disk.layout) {
+                    ForEach(DiskLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
                 Text("Объектов: \(max(0, scan.count - 1))").foregroundStyle(.secondary)
                 if scan.skipped > 0 {
@@ -95,13 +109,36 @@ struct DiskView: View {
                         .help("Нет доступа к части файлов. Размер указан по доступным данным.")
                 }
             }
-            if model.age != .all && !entries.isEmpty {
-                Text("Под фильтром • \(entries.count) из \(model.disk.largest ? scan.largest.count : scan.children.count). Доли рассчитаны от всего каталога.")
-                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            HStack {
+                AgePicker(selection: $model.age)
+                Picker("Размер", selection: $disk.filter.minimumMB) {
+                    Text("Любой размер").tag(0)
+                    ForEach([1, 10, 100, 500, 1000, 5000], id: \.self) { value in
+                        Text("От " + (Int64(value) * 1_000_000).size).tag(value)
+                    }
+                }.labelsHidden().fixedSize()
+                TextField("Расширение", text: $disk.filter.suffix)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 130)
+                    .focused($editingExtension).onSubmit { editingExtension = false }
+                if disk.filter.active || model.age != .all {
+                    Button("Сбросить") { editingExtension = false; disk.filter = DiskFilter(); model.age = .all }
+                }
+                Spacer()
+                Text("\(entries.count) из \(source.count)").foregroundStyle(.secondary)
+                Button {
+                    preview = entries.first(where: { $0.url == pointed })?.url ?? entries.first?.url
+                } label: { Image(systemName: "eye") }
+                    .keyboardShortcut(.space, modifiers: []).disabled(entries.isEmpty)
+                    .help("Быстрый просмотр • наведите на объект и нажмите пробел")
+                    .accessibilityLabel("Быстрый просмотр")
+            }.onChange(of: entries.first?.id) { pointed = nil }
+            .onChange(of: disk.layout) { editingExtension = false; pointed = nil }
+            .onChange(of: disk.largest) { editingExtension = false; pointed = nil }
             if entries.isEmpty {
-                Placeholder(icon: "folder", title: model.age == .all ? "Нет доступных файлов" :
-                    (model.disk.largest ? "В топ-50 нет файлов с таким сроком" : "Нет объектов с таким сроком"))
+                Placeholder(icon: "folder", title: source.isEmpty ? "Нет доступных файлов" : "Нет совпадений")
+            } else if disk.layout == .map && entries.contains(where: { $0.bytes > 0 }) {
+                Treemap(entries: entries, open: open, preview: { preview = $0 }, clean: model.findOnDisk,
+                        list: { disk.layout = .list }, pointed: $pointed)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -136,6 +173,14 @@ struct DiskView: View {
                                     .accessibilityLabel("Найти в очистке • " + entry.url.lastPathComponent)
                                 Reveal(url: entry.url)
                             }.monospacedDigit().frame(height: 51).help(entry.url.path)
+                                .onHover { inside in
+                                    if inside { pointed = entry.url }
+                                    else if pointed == entry.url { pointed = nil }
+                                }
+                                .contextMenu {
+                                    Button("Быстрый просмотр") { preview = entry.url }
+                                    Button("Найти в умной очистке") { model.findOnDisk(entry.url) }
+                                }
                             Divider()
                         }
                     }.padding(.horizontal, 16)

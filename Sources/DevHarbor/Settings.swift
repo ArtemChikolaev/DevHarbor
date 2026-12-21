@@ -13,7 +13,16 @@ struct PreferencesView: View {
     @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                general
+                MonitoringSettings(analytics: model.analytics)
+            }.padding(1)
+        }
+    }
+
+    private var general: some View {
+        Group {
             HStack(spacing: 16) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 68, height: 68)
                 VStack(alignment: .leading, spacing: 6) {

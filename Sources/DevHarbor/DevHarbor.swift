@@ -12,6 +12,7 @@ struct DevHarbor: App {
                 .onAppear {
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
+                    model.analytics.start()
                     model.loadIfNeeded()
                 }
         }
@@ -28,6 +29,11 @@ struct DevHarbor: App {
                     .disabled(model.changing || model.confirmation)
             }
         }
+        MenuBarExtra("DevHarbor", systemImage: "sailboat.fill",
+                     isInserted: Binding(get: { model.analytics.options.menuBar },
+                                         set: { model.analytics.setMenuBar($0) })) {
+            HarborMenu(model: model)
+        }.menuBarExtraStyle(.window)
     }
 }
 
@@ -42,6 +48,9 @@ struct MainView: View {
             Divider()
             VStack(spacing: 18) {
                 header
+                if let issue = model.analytics.issue {
+                    Text(issue).font(.callout).foregroundStyle(.orange).lineLimit(2).help(issue)
+                }
                 if model.rulesError != nil && model.page != .exclusions {
                     Button("Очистка приостановлена • Проверьте исключения") { model.navigate(.exclusions) }
                         .foregroundStyle(.orange)
@@ -70,6 +79,8 @@ struct MainView: View {
                     } else {
                         switch model.page {
                         case .overview: Overview(model: model)
+                        case .changes: ChangesView(model: model)
+                        case .profiles: ProfilesView(model: model)
                         case .disk: DiskView(model: model)
                         case .applications: ApplicationsView(model: model)
                         case .exclusions: ExclusionsView(model: model)
@@ -87,6 +98,9 @@ struct MainView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .disabled(model.changing)
+        .onChange(of: model.analytics.measuredVolume?.free) { _, _ in
+            if let measured = model.analytics.measuredVolume { model.volume = measured }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.volume = Volume.startup()
         }
@@ -128,7 +142,7 @@ struct MainView: View {
     }
 
     private func sidebar(height: CGFloat) -> some View {
-        let rowHeight = min(32, max(23, floor((height - 268) / 17)))
+        let rowHeight = min(32, max(23, floor((height - 268) / CGFloat(Page.allCases.count))))
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
@@ -140,13 +154,13 @@ struct MainView: View {
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 1) {
-                        destinations(rowHeight, [.overview, .junk, .disk])
+                        destinations(rowHeight, [.overview, .junk, .disk, .changes])
                         Text("ПРИЛОЖЕНИЯ").sectionLabel()
                         destinations(rowHeight, [.applications, .leftovers, .startup])
                         Text("РАЗРАБОТКА").sectionLabel()
                         destinations(rowHeight, [.projects, .xcode, .simulators, .android, .flutter, .docker, .tools, .caches])
                         Text("УПРАВЛЕНИЕ").sectionLabel()
-                        destinations(rowHeight, [.history, .exclusions, .settings])
+                        destinations(rowHeight, [.history, .profiles, .exclusions, .settings])
                     }
                 }.onChange(of: model.page) { _, page in reader.scrollTo(page) }
             }
@@ -204,7 +218,7 @@ struct MainView: View {
             if model.busy && !model.changing {
                 ProgressView().controlSize(.small)
                 Button("Отменить") { model.stop() }
-            } else if model.page != .settings && (model.page != .disk || model.disk.root != nil) {
+            } else if ![.profiles, .changes, .settings].contains(model.page) && (model.page != .disk || model.disk.root != nil) {
                 Button { model.reload() } label: {
                     Label("Обновить", systemImage: "arrow.clockwise")
                 }.keyboardShortcut("r").controlSize(.large)

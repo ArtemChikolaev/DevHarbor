@@ -123,7 +123,7 @@ struct FindingsView: View {
                         }
                     }
                 }
-                if model.page == .junk, model.smartFilter == .all, let bytes = model.findings.dockerDiskBytes, model.query.isEmpty,
+                if model.page == .junk, model.activeProfile == nil, model.smartFilter == .all, let bytes = model.findings.dockerDiskBytes, model.query.isEmpty,
                    !model.hideRecent, model.age == .all {
                     HStack {
                         Image(systemName: "shippingbox")

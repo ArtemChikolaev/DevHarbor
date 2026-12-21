@@ -44,9 +44,26 @@ struct ProjectControls: View {
             Button("Добавить проекты…") { model.chooseProjects() }
         }
         if model.page == .junk && !model.busy && !model.scopeChanged {
-            Picker("Уровень риска", selection: $model.smartFilter) {
-                ForEach(SmartFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                Menu {
+                    Button("Без профиля") { model.applyProfile(nil) }
+                    ForEach(model.analytics.options.profiles) { profile in
+                        Button(profile.name) { model.applyProfile(profile) }
+                    }
+                    Divider()
+                    Button("Профили очистки…") { model.navigate(.profiles) }
+                } label: {
+                    Text(model.activeProfile?.name ?? "Без профиля").lineLimit(1)
+                }.frame(maxWidth: 180).help(model.activeProfile?.description ?? "Профили очистки")
+                if model.activeProfile != nil {
+                    Button { model.applyProfile(nil) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).accessibilityLabel("Сбросить профиль")
+                }
+                Spacer()
+                Picker("Уровень риска", selection: $model.smartFilter) {
+                    ForEach(SmartFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+            }
         }
     }
 }

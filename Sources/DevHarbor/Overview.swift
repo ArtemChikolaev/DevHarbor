@@ -38,6 +38,7 @@ struct Overview: View {
                     Spacer(minLength: 0)
                 }.padding(.horizontal, 10).panel(25)
 
+                Trends(model: model)
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {

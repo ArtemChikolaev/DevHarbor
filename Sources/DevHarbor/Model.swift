@@ -169,6 +169,20 @@ final class Model {
     var volume = Volume.startup()
     var cacheSummary: [CacheSection]?
     var apps: [Application] = []
+    private var runningIDs = Set<String>()
+    var currentRunning: Bool {
+        guard let current else { return false }
+        return runningIDs.contains(current.bundleID.lowercased())
+    }
+
+    func updateRunningApps(_ ids: Set<String>) {
+        guard ids != runningIDs else { return }
+        runningIDs = ids
+        if currentRunning && !changing {
+            selected = []
+            confirmation = false
+        }
+    }
     private var inspected: Application?
     private var related: [Application: Findings] = [:]
     var current: Application? {
@@ -215,22 +229,39 @@ final class Model {
         if page == .xcode { items = items.filter(xcodePane.includes) }
         if page == .android { items = items.filter(androidPane.includes) }
         if page == .simulators, let selectedRuntime { items = items.filter { $0.runtimeID == selectedRuntime } }
-        guard page != .applications else { return items }
+        if page == .applications {
+            guard currentRunning else { return items }
+            return items.map { item in
+                var blocked = item
+                blocked.blockedReason = item.blockedReason ?? "Запущено"
+                return blocked
+            }
+        }
         if query.isEmpty && !missingOnly && !hideRecent && age == .all { return items }
         let now = Date()
+        let searchPath: String?
+        if page == .junk && (query.hasPrefix("/") || query.hasPrefix("~/") || query == "~") {
+            var path = (query as NSString).expandingTildeInPath
+            while path.last == "/" && path != "/" { path.removeLast() }
+            searchPath = comparisonPath(path)
+        } else {
+            searchPath = nil
+        }
         return items.filter { item in
             (!hideRecent || (item.activity?.days(at: now) ?? 0) >= 7) &&
             age.matches(item.activity, now: now) && (!missingOnly || item.missingRuntime) &&
-            matchesSearch(item)
+            matchesSearch(item, path: searchPath)
         }
     }
 
-    private func matchesSearch(_ item: Candidate) -> Bool {
+    private func matchesSearch(_ item: Candidate, path: String?) -> Bool {
         guard !query.isEmpty else { return true }
-        if page == .junk && query.hasPrefix("/") {
-            return ([item.url].compactMap { $0 } + item.managedPaths).contains { url in
-                url.path == query || url.path.hasPrefix(query + "/") || query.hasPrefix(url.path + "/")
+        if let path {
+            func intersects(_ url: URL) -> Bool {
+                let candidate = comparisonPath(url.path)
+                return path == "/" || candidate == path || candidate.hasPrefix(path + "/") || path.hasPrefix(candidate + "/")
             }
+            return item.url.map(intersects) == true || item.managedPaths.contains(where: intersects)
         }
         return [item.title, item.subtitle, item.id, item.cacheGroup, item.leftoverID, item.smartSource?.rawValue]
             .contains { $0?.localizedCaseInsensitiveContains(query) == true }
@@ -353,7 +384,13 @@ final class Model {
     func stop() {
         guard !changing else { return }
         if page == .disk { disk.stop() }
-        else { session.stop() }
+        else if current != nil {
+            // Cancelling component inspection should leave the application list usable.
+            session.stop(cancelled: false)
+            current = nil
+            selected = []
+            findings = Findings()
+        } else { session.stop() }
     }
 
     func navigate(_ destination: Page) {
@@ -477,6 +514,7 @@ final class Model {
     func analyze(_ url: URL, newRoot: Bool = false) {
         guard !changing else { return }
         if page != .disk { navigate(.disk) }
+        if newRoot { age = .all }
         disk.analyze(url, newRoot: newRoot)
     }
 
@@ -530,7 +568,7 @@ final class Model {
         smartFilter = .all
         hideRecent = false
         age = .all
-        query = url.path
+        query = comparisonPath(url.path)
         if scopeChanged || cancelled { reload() }
     }
 

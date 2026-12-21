@@ -118,3 +118,52 @@ import Testing
     model.selectAvailableCaches()
     #expect(model.chosen.map(\.title) == ["Index", "Pkg"])
 }
+
+@MainActor
+@Test func launchingAppCancelsReviewAndBlocksSelectionUntilQuit() {
+    let model = isolatedModel()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Example.app"), name: "Example",
+                          bundleName: nil, bundleID: "test.example", version: "1")
+    model.current = app
+    let key = Identity(device: 1, inode: 1, created: 1, nanos: 0)
+    model.findings.items = [Candidate(title: app.name, subtitle: "", icon: "", bytes: 42, risk: .data,
+                                      operation: .trash(app.url, key))]
+    model.selectBundle(app)
+    model.confirmation = true
+    model.updateRunningApps([app.bundleID])
+    #expect(!model.confirmation && model.selected.isEmpty && model.currentRunning)
+    model.selectBundle(app)
+    #expect(model.selected.isEmpty && model.visibleResources.first?.blockedReason != nil)
+    model.updateRunningApps([])
+    #expect(model.selected.isEmpty)
+    model.selectBundle(app)
+    #expect(model.chosen.map(\.id) == [app.id])
+}
+
+@MainActor
+@Test func cancellingInspectionKeepsFilteredAppListAvailable() {
+    let model = isolatedModel()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Example.app"), name: "Example",
+                          bundleName: nil, bundleID: "test.example", version: "1")
+    model.apps = [app]
+    model.query = "Example"
+    model.inspect(app)
+    model.stop()
+    #expect(!model.busy && !model.cancelled && model.current == nil)
+    #expect(model.filteredApps == [app] && model.query == "Example")
+}
+
+@Test func reportSeparatesValidationFailuresFromUnconfirmedMoves() {
+    let item = Candidate(title: "Example", subtitle: "", icon: "", bytes: nil, risk: .permanent,
+                         operation: .sdk("example"))
+    var report = CleanupReport([item], title: "Test")
+    var outcome = Outcome(failure: "Changed")
+    outcome.errors[item.id] = "Changed"
+    report.finish(outcome)
+    #expect(report.summary.contains("не выполнена"))
+    outcome.uncertain.insert(item.id)
+    report.finish(outcome)
+    #expect(report.summary.contains("Требует проверки"))
+}

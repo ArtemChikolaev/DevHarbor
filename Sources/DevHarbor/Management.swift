@@ -5,14 +5,22 @@ struct ApplicationsView: View {
     @Bindable var model: Model
 
     var body: some View {
+        let apps = model.filteredApps
+        let filtering = !model.query.isEmpty || model.age != .all
         HStack(spacing: 16) {
             VStack(spacing: 12) {
-                TextField("Поиск по имени или ID", text: $model.query)
-                    .textFieldStyle(.roundedBorder).controlSize(.large)
+                HStack(spacing: 4) {
+                    TextField("Поиск по имени или ID", text: $model.query)
+                        .textFieldStyle(.roundedBorder).controlSize(.large)
+                    if !model.query.isEmpty {
+                        Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).accessibilityLabel("Очистить поиск")
+                    }
+                }
                 AgePicker(selection: $model.age)
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        ForEach(model.filteredApps) { app in
+                        ForEach(apps) { app in
                             Button { model.inspect(app) } label: {
                                 HStack(spacing: 8) {
                                     Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path))
@@ -31,7 +39,7 @@ struct ApplicationsView: View {
                     }
                 }
                 Divider()
-                Text("Найдено: \(model.filteredApps.count)").foregroundStyle(.secondary)
+                Text("Найдено: \(apps.count)").foregroundStyle(.secondary)
             }.frame(width: 210).panel(12)
             if let app = model.current {
                 VStack(spacing: 16) {
@@ -50,12 +58,32 @@ struct ApplicationsView: View {
                             .help("Исключить приложение и найденные данные").disabled(model.busy || model.findings.items.isEmpty)
                         Reveal(url: app.url)
                     }
+                    if model.currentRunning {
+                        Label("Закройте приложение через ⌘Q и обновите список перед удалением.",
+                              systemImage: "lock.fill").foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     FindingsView(model: model)
                 }
+            } else if apps.isEmpty && !model.busy && model.problem == nil {
+                VStack {
+                    Spacer()
+                    Placeholder(icon: filtering ? "magnifyingglass" : "square.stack.3d.up",
+                                title: filtering ? "Нет совпадений" : "Сторонних приложений не найдено",
+                                detail: filtering ? "Проверьте название, идентификатор и давность." :
+                                    "Проверены папки /Applications и ~/Applications.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    if filtering {
+                        Button("Сбросить фильтры") { model.query = ""; model.age = .all }
+                    }
+                    Spacer()
+                }.frame(maxWidth: .infinity)
             } else {
                 Placeholder(icon: "square.stack.3d.up", title: model.busy ? "Поиск…" : "Выберите приложение",
                             detail: model.problem ?? "Или перетащите приложение из папки «Программы», чтобы найти связанные файлы.")
             }
+        }.onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
+            model.updateRunningApps(Set(apps.compactMap { $0.bundleIdentifier?.lowercased() }))
         }
     }
 }
@@ -161,7 +189,7 @@ struct FindingsView: View {
                             Button("С настройками и кэшем") { model.selectVisible(where: \.includeWithApp) }
                                 .help("Добавить настройки, журналы и распознанный сетевой кэш по ID. Остальное выбирается вручную.")
                             Spacer()
-                        }
+                        }.disabled(model.currentRunning)
                     } else if model.page != .applications {
                         HStack {
                             Text("Найдено: \(items.count)").fontWeight(.medium)
@@ -217,7 +245,7 @@ struct FindingsView: View {
                     .panel().id(model.current?.id ?? model.page.id)
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Выбрано: \(model.selected.count)").font(.headline)
+                            Text("Выбрано: \(picked.count)").font(.headline)
 
                             Text(permanent ? "Без возможности восстановления" : "С возможностью возврата из Корзины")
                                 .font(.caption).foregroundStyle(permanent ? Color.orange : .secondary)
@@ -359,7 +387,9 @@ struct FindingsView: View {
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if safe.isEmpty {
+            if available.isEmpty {
+                Text("Недоступно").foregroundStyle(.secondary).frame(width: 116)
+            } else if safe.isEmpty {
                 Text("Вручную").foregroundStyle(.orange).frame(width: 116)
             } else {
                 VStack(spacing: 3) {
@@ -513,7 +543,8 @@ struct Review: View {
         return VStack(alignment: .leading, spacing: 18) {
             Text(permanent ? "Удалить безвозвратно?" : "Переместить в Корзину?")
                 .font(.title.bold())
-            Text("Объектов • \(picked.count)    Оценка • \(picked.total.size)").font(.headline)
+            let estimate = picked.allSatisfy { $0.bytes != nil } ? picked.total.size : "нет полной оценки"
+            Text("Объектов • \(picked.count)    Объём • \(estimate)").font(.headline)
             if picked.contains(where: { $0.junk == .packages || $0.junk == .projects }) {
                 Text("Для сборки может понадобиться повторная загрузка зависимостей.").foregroundStyle(.orange)
             }
@@ -577,7 +608,7 @@ struct Review: View {
                 Button(permanent ? "Удалить навсегда" : "В Корзину", role: .destructive) {
                     dismiss()
                     model.perform()
-                }.buttonStyle(.borderedProminent).tint(.red)
+                }.buttonStyle(.borderedProminent).tint(.red).disabled(picked.isEmpty)
             }.controlSize(.large)
         }.padding(26).frame(width: 570)
         .sheet(item: $preview) { ComponentPreview(item: $0) }

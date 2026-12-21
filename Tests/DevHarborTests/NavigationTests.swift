@@ -181,3 +181,33 @@ func isolatedModel() -> Model {
     for _ in 0..<100 where search.busy { try await Task.sleep(for: .milliseconds(10)) }
     #expect(search.findings.items.map(\.id) == [item.id])
 }
+
+@MainActor
+@Test func choosingSameRootRetriesAndRefreshesCachedChildren() async throws {
+    let disk = DiskSession()
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let child = root.appending(path: "child")
+    defer { try? FileManager.default.removeItem(at: root) }
+    disk.analyze(root, newRoot: true)
+    for _ in 0..<200 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(disk.problem != nil)
+    try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+    disk.analyze(root, newRoot: true)
+    #expect(disk.busy && disk.problem == nil)
+    disk.stop()
+    disk.analyze(root, newRoot: true)
+    #expect(disk.busy && !disk.cancelled)
+    for _ in 0..<200 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(disk.scan?.children.count == 1)
+    disk.analyze(child)
+    for _ in 0..<200 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
+    disk.back()
+    try Data(repeating: 1, count: 8192).write(to: child.appending(path: "new"))
+    disk.analyze(root, newRoot: true)
+    #expect(disk.busy && !disk.canGoBack)
+    for _ in 0..<200 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect((disk.scan?.bytes ?? 0) > 0)
+    disk.analyze(child)
+    for _ in 0..<200 where disk.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(disk.scan?.children.count == 1)
+}

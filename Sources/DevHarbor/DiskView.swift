@@ -6,6 +6,7 @@ struct DiskView: View {
     @Bindable var model: Model
     @State private var preview: URL?
     @State private var pointed: URL?
+    @State private var showingSkipped = false
     @FocusState private var editingExtension: Bool
     private let colors: [Color] = [.blue, .teal, .indigo, .orange, .purple, .pink, .mint, .cyan]
     private let dataVolume = URL(filePath: "/System/Volumes/Data")
@@ -49,7 +50,8 @@ struct DiskView: View {
                 }
             }
             if model.busy {
-                Placeholder(icon: "chart.pie", title: "Сканирование…", detail: "Обработано объектов: \(model.disk.progress)")
+                Placeholder(icon: "chart.pie", title: "Сканирование…",
+                            detail: "Обработано объектов: \(model.disk.progress)\nЕсли macOS запросит доступ, можно отказать. Недоступные файлы не войдут в оценку.")
             } else if model.disk.cancelled {
                 Placeholder(icon: "stop.circle", title: "Сканирование остановлено",
                             detail: "Нажмите «Обновить», чтобы запустить новый анализ.")
@@ -59,11 +61,11 @@ struct DiskView: View {
                 contents(scan)
             } else {
                 Placeholder(icon: "folder.badge.plus", title: "Выберите, что просканировать",
-                            detail: "Можно перетащить папку в это окно. Анализ не меняет файлы. Сканирование всего тома данных может занять несколько минут.")
+                            detail: "Можно перетащить папку в это окно. Анализ не меняет файлы. При проверке всего диска или домашней папки macOS может запросить доступ к личным данным.")
             }
         }
         .quickLookPreview($preview)
-        .onChange(of: model.disk.root) { pointed = nil; preview = nil }
+        .onChange(of: model.disk.root) { pointed = nil; preview = nil; showingSkipped = false }
     }
 
     private func contents(_ scan: Scan) -> some View {
@@ -103,11 +105,26 @@ struct DiskView: View {
                     ForEach(DiskLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
-                Text("Объектов: \(max(0, scan.count - 1))").foregroundStyle(.secondary)
-                if scan.skipped > 0 {
-                    Label("Пропущено: \(scan.skipped)", systemImage: "lock.fill").foregroundStyle(.orange)
-                        .help("Нет доступа к части файлов. Размер указан по доступным данным.")
-                }
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text("Объектов: \(max(0, scan.count - 1))").foregroundStyle(.secondary)
+                    if scan.skipped > 0 {
+                        Button { showingSkipped.toggle() } label: {
+                            Label("Пропущено: \(scan.skipped)", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }.buttonStyle(.borderless).help("Показать недоступные пути")
+                            .popover(isPresented: $showingSkipped) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Не удалось прочитать").font(.headline)
+                                    Text("Размер указан по доступным данным. Показано \(scan.skippedPaths.count) из \(scan.skipped).")
+                                        .foregroundStyle(.secondary)
+                                    ScrollView {
+                                        Text(scan.skippedPaths.joined(separator: "\n\n"))
+                                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                    }.frame(maxHeight: 240)
+                                }.padding(16).frame(width: 380)
+                            }
+                    }
+                }.font(.callout).fixedSize()
             }
             HStack {
                 AgePicker(selection: $model.age)

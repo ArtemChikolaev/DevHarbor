@@ -51,10 +51,13 @@ final class DiskSession {
     func analyze(_ url: URL, newRoot: Bool = false) {
         if newRoot {
             parents = []
+            if root == url && busy { return }
+            clearCache()
         } else if let root, root != url {
             parents.append(root)
+        } else if root == url && (busy || scan != nil) {
+            return
         }
-        if root == url && (busy || scan != nil || cancelled || problem != nil) { return }
         begin(url)
     }
 
@@ -65,11 +68,15 @@ final class DiskSession {
 
     func refresh() {
         guard let root else { return }
+        clearCache()
+        begin(root)
+    }
+
+    private func clearCache() {
         snapshots.removeAll()
         dates.removeAll()
         recency.removeAll()
         staleFolders.removeAll()
-        begin(root)
     }
 
     func stop() {

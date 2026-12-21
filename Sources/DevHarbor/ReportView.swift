@@ -17,6 +17,9 @@ extension CleanupReport {
     var summary: String {
         if pendingRuntime { return "Ожидаем подтверждения Xcode" }
         if success && runtimeUUID != nil { return "\(rows[0].title) • Среда удалена из Xcode" }
+        if finished && !stopped && completed == 0 && !rows.contains(where: { $0.state == .unknown }) {
+            return "Операция не выполнена • 0 из \(rows.count)"
+        }
         let result = !finished ? "Прервано" : stopped ? "Остановлено" : !success ? "Требует проверки" :
             rows.first?.permanent == true ? "Удалено без возврата" : "Перемещено в Корзину"
         return "\(result) • \(completed) из \(rows.count)"
@@ -63,6 +66,7 @@ struct ReportView: View {
     @State private var copied = false
 
     var body: some View {
+        let issues = Set(report.issues)
         VStack(alignment: .leading, spacing: 12) {
             Text(report.title).font(.title2.bold())
             Text(report.summary).foregroundStyle(report.success ? Color.teal : .orange).font(.headline)
@@ -89,7 +93,10 @@ struct ReportView: View {
                         }
                         if let category = row.category { Text(category).font(.caption).foregroundStyle(.secondary) }
                         Text(row.id).foregroundStyle(.secondary).textSelection(.enabled)
-                        if let reason = row.reason, !report.pendingRuntime { Text(reason).textSelection(.enabled) }
+                        if let reason = row.reason, !report.pendingRuntime,
+                           !issues.contains(reason), !issues.contains(row.title + " • " + reason) {
+                            Text(reason).textSelection(.enabled)
+                        }
                     }.padding(.vertical, 6)
                 }
             }.listStyle(.plain).panel()

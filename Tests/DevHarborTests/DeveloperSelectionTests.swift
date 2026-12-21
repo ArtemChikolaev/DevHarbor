@@ -134,3 +134,22 @@ import Testing
     model.history = [try #require(report.confirmedRuntimeRecord)]
     #expect(model.operations.first?.records.count == 1)
 }
+
+@MainActor
+@Test func diskSearchUsesSameHomePathsAsCleanup() {
+    let model = isolatedModel()
+    model.page = .junk
+    let path = URL.homeDirectory.appending(path: "Library/Caches/sample")
+    let key = Identity(device: 1, inode: 1, created: 1, nanos: 0)
+    let item = Candidate(title: "Example", subtitle: "", icon: "", bytes: 42, risk: .cache,
+                         operation: .trash(path, key))
+    model.findings.items = [item]
+    model.findOnDisk(URL(filePath: "/System/Volumes/Data" + path.path))
+    #expect(model.visibleResources.map(\.id) == [path.path])
+    model.query = "~/Library/Caches/sample/"
+    #expect(model.visibleResources.count == 1)
+    model.query = "/"
+    #expect(model.visibleResources.count == 1)
+    model.query = "/System/Volumes/Data/Users2"
+    #expect(model.visibleResources.isEmpty)
+}

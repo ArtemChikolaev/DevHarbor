@@ -25,11 +25,8 @@ enum WorkspaceTrash {
         do {
             target = try await recycle(source)
         } catch {
-            let failure = error as NSError
-            if failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError {
-                throw HarborError("Перемещение отменено.")
-            }
-            guard denied(failure) else { throw error }
+            guard let refusal = MoveRefusal.classify(error) else { throw error }
+            guard refusal == .permission else { throw refusal }
             // Never retry on cancellation, a missing source or a replacement at the same path.
             try Task.checkCancellation()
             guard try trash.identity(source) == expected else {
@@ -44,14 +41,5 @@ enum WorkspaceTrash {
             throw HarborError("Не удалось подтвердить перенос. Проверьте Корзину в Finder. Остальные файлы сохранены.")
         }
         return target
-    }
-
-    private static func denied(_ error: NSError) -> Bool {
-        switch error.domain {
-        case NSCocoaErrorDomain: [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(error.code)
-        case NSPOSIXErrorDomain: [Int(EPERM), Int(EACCES)].contains(error.code)
-        case NSOSStatusErrorDomain: [-54, -5000].contains(error.code)
-        default: false
-        }
     }
 }

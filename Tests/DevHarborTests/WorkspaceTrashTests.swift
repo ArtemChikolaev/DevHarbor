@@ -50,3 +50,22 @@ import Testing
                                       finder: { _ in Issue.record("Unexpected retry"); return source })
     }
 }
+
+@Test func workspaceRecognizesWrappedPermissionDenialWithoutRetryingCancellation() async throws {
+    let source = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    try Data([1]).write(to: source)
+    defer { try? FileManager.default.removeItem(at: source) }
+    let identity = try Trash().identity(source)
+    for code in [NSFileWriteUnknownError, NSUserCancelledError, NSFileNoSuchFileError] {
+        do {
+            _ = try await WorkspaceTrash.move(source, expected: identity, recycle: { _ in
+                throw NSError(domain: NSCocoaErrorDomain, code: code, userInfo: [
+                    NSUnderlyingErrorKey: POSIXError(.EPERM) as NSError
+                ])
+            }, finder: { _ in throw MoveRefusal.automation })
+            Issue.record("Expected failure")
+        } catch {
+            #expect((MoveRefusal.classify(error) == .automation) == (code == NSFileWriteUnknownError))
+        }
+    }
+}

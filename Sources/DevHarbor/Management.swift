@@ -309,7 +309,7 @@ struct FindingsView: View {
                     .disabled(available == 0)
                 Button("С настройками и кэшем") { model.selectVisible(where: \.includeWithApp) }
                     .disabled(available == 0)
-                    .help("Добавить настройки, журналы и распознанные сетевые и веб-кэши. Проверьте совпадения по имени.")
+                    .help("Добавить настройки, журналы и распознанные кэши без данных профиля. Проверьте совпадения по имени.")
                 if model.canSelectAllComponents {
                     Button("Выбрать всё") { model.selectAllComponents() }
                         .help("Все найденные компоненты, включая личные данные и автозапуск.")
@@ -482,15 +482,17 @@ struct FindingsView: View {
         case .possible, .review, .service: .orange
         case .permanent: .orange
         }
-        let disabled = item.blockedReason != nil ||
-            (item.risk == .service && model.current.map { !model.selected.contains($0.id) } == true)
+        let included = item.profileRoot.map { model.selected.contains($0.path) } == true
+        let needsBundle = item.requiresBundle && model.current.map { !model.selected.contains($0.id) } == true
+        let disabled = item.blockedReason != nil || needsBundle || included
         let canInspect = item.url != nil || permanent
         let cachePage = model.page.isCache || model.page.isTool
         let riskLabel = cachePage ? (item.risk == .cache ? "Низкий риск" : "Вручную") : item.risk.rawValue
         let manual = item.leftoverID != nil || (model.page == .junk && !item.safeForJunkSelection)
-        let badge = item.blockedReason ?? (manual ? "Вручную" : item.safeForJunkSelection ? "Низкий риск" : riskLabel)
+        let badge = item.blockedReason ?? (included ? "В составе профиля" : needsBundle ? "Только вместе с приложением" :
+            manual ? "Вручную" : item.safeForJunkSelection ? "Низкий риск" : riskLabel)
         return HStack(spacing: 9) {
-            Toggle(item.title, isOn: Binding(get: { model.selected.contains(item.id) },
+            Toggle(item.title, isOn: Binding(get: { included || model.selected.contains(item.id) },
                                              set: { _ in model.toggle(item.id) }))
                 .labelsHidden().toggleStyle(.checkbox).disabled(disabled)
             Button {
@@ -637,6 +639,10 @@ struct Review: View {
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let app = model.current, model.selected.contains(app.id) {
+                if picked.contains(where: \.includesProfile) {
+                    Text("Вместе с кэшем в Корзину попадёт весь профиль. Могут исчезнуть сеансы входа и локальные данные сайтов.")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 Text("После переноса приложения ярлык исчезнет из Dock. Dock может перезапуститься. При восстановлении ярлык не вернётся. Для переноса могут потребоваться Finder и пароль администратора.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 let busy = model.findings.items.filter { $0.openComponentName != nil }

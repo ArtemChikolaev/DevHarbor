@@ -1,5 +1,42 @@
 import Foundation
 
+/// Only explicit refusals are conclusive, and only while the original identity
+/// is still at the source. A timeout or an unexpected Finder reply is not one.
+package enum MoveRefusal: LocalizedError {
+    case permission, cancelled, automation
+
+    package static func classify(_ error: Error) -> Self? {
+        if let refusal = error as? Self { return refusal }
+        let failure = error as NSError
+        switch failure.domain {
+        case NSCocoaErrorDomain:
+            if failure.code == NSUserCancelledError { return .cancelled }
+            if [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(failure.code) { return .permission }
+            if [NSFileWriteUnknownError, NSFileReadUnknownError].contains(failure.code),
+               let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError,
+               cause.domain == NSPOSIXErrorDomain || cause.domain == NSOSStatusErrorDomain {
+                return classify(cause)
+            }
+        case NSPOSIXErrorDomain:
+            if [Int(EPERM), Int(EACCES)].contains(failure.code) { return .permission }
+        case NSOSStatusErrorDomain:
+            if failure.code == -128 { return .cancelled }
+            if [-54, -5000].contains(failure.code) { return .permission }
+            if failure.code == -1743 { return .automation }
+        default: break
+        }
+        return nil
+    }
+
+    package var errorDescription: String? {
+        switch self {
+        case .permission: "macOS не разрешила перенос. Проверьте права в Finder или снимите отметку с этого объекта."
+        case .cancelled: "Перемещение отменено."
+        case .automation: "Нет доступа к Finder. Разрешите DevHarbor управлять Finder в настройках «Конфиденциальность и безопасность» → «Автоматизация» и повторите попытку."
+        }
+    }
+}
+
 package struct Trash: Recycling {
     private let home: URL
 

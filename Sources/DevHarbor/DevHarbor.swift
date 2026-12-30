@@ -64,7 +64,12 @@ struct MainView: View {
                         if let bundle = model.restoredBundle {
                             SpotlightStatus(model: model, receipt: bundle, title: status).id(bundle.id)
                         } else {
-                            Text(status)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(status)
+                                if let reason = recent?.inlineFailure {
+                                    Text(reason).font(.callout).lineLimit(3).help(reason).textSelection(.enabled)
+                                }
+                            }
                             Spacer()
                         }
                         if let recent { Button("Отчёт") { model.report = recent }.buttonStyle(.link) }

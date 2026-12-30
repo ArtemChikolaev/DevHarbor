@@ -155,6 +155,11 @@ package struct Candidate: Identifiable, Sendable {
     package var junk: JunkKind? = nil
     package var managedPaths: [URL] = []
     var webCacheRoot: URL? = nil
+    // The full profile and its cache-only alternatives are mutually exclusive.
+    package var includesProfile = false
+    package var profileRoot: URL?
+    var profileIdentity: Identity?
+    package var requiresBundle: Bool { risk == .service || includesProfile }
     package var safeForJunkSelection: Bool {
         guard leftoverID == nil, blockedReason == nil, activity != nil else { return false }
         switch junk {

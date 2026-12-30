@@ -316,7 +316,19 @@ final class Model {
     }
 
     func selectVisible(where include: (Candidate) -> Bool) {
-        selected = Set(visibleResources.filter { (page != .junk || $0.risk != .permanent) && $0.blockedReason == nil && include($0) }.map(\.id))
+        let items = visibleResources.filter { (page != .junk || $0.risk != .permanent) && $0.blockedReason == nil && include($0) }
+        selected = selectionIDs(items)
+    }
+
+    private func selectionIDs(_ items: [Candidate]) -> Set<String> {
+        var ids = Set(items.map(\.id))
+        guard let app = current else { return ids }
+        if !ids.contains(app.id) { ids.subtract(items.filter(\.requiresBundle).map(\.id)) }
+        // A selected profile already covers its cache directories.
+        for item in items {
+            if let root = item.profileRoot, ids.contains(root.path) { ids.remove(item.id) }
+        }
+        return ids
     }
 
     func setSafeJunk(_ enabled: Bool, group: JunkKind? = nil) {
@@ -657,7 +669,7 @@ final class Model {
     func selectAllComponents(availableOnly: Bool = false) {
         let available = selectableComponents
         guard available.count > 1, availableOnly || available.count == visibleResources.count else { return }
-        selected = Set(available.map(\.id))
+        selected = selectionIDs(available)
     }
 
     func prepareRemoval(_ request: UninstallRequest) {
@@ -741,14 +753,16 @@ final class Model {
     }
 
     func toggle(_ id: String) {
-        guard visibleResources.contains(where: { (page != .junk || $0.risk != .permanent) && $0.id == id && $0.blockedReason == nil }) else { return }
-        if let app = current, findings.items.contains(where: { $0.id == id && $0.risk == .service }),
-           !selected.contains(app.id) { return }
+        guard let item = visibleResources.first(where: { (page != .junk || $0.risk != .permanent) && $0.id == id && $0.blockedReason == nil }) else { return }
+        if let app = current, item.requiresBundle, !selected.contains(app.id) { return }
+        if let root = item.profileRoot, selected.contains(root.path) { return }
         if !selected.insert(id).inserted {
             selected.remove(id)
             if id == current?.id {
-                selected.subtract(findings.items.filter { $0.risk == .service }.map(\.id))
+                selected.subtract(findings.items.filter(\.requiresBundle).map(\.id))
             }
+        } else if item.includesProfile {
+            selected.subtract(findings.items.filter { $0.profileRoot?.path == id }.map(\.id))
         }
     }
 
@@ -835,10 +849,10 @@ final class Model {
             self.reports.insert(report, at: 0)
             self.latest = report
             self.status = report.summary
-            if report.runtimeUUID != nil || !report.success || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
+            if report.requiresReview || UserDefaults.standard.bool(forKey: "showReport") { self.report = report }
             self.selected = []
-            if let app, self.current == app, !report.success, outcome.receipts.isEmpty {
-                // Discard the failed preview. Never retry a move or select a smaller set on the user's behalf.
+            if let app, self.current == app, !outcome.completedIDs.contains(app.id) {
+                // A failed preview or data-only cleanup may invalidate a parent profile.
                 self.related[app] = nil
                 self.inspect(app, selectDefault: false)
             } else if [.docker, .android, .simulators].contains(self.page) {

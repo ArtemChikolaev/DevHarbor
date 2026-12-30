@@ -1,7 +1,7 @@
 import Foundation
 
 /// Browser profiles can contain sign-in data, sessions and local storage beside the cache.
-/// Only offer their regenerable subdirectories, never the entire profile in the same scan.
+/// Only regenerable subdirectories qualify for cache presets.
 enum CachePolicy {
     private static let browserCaches = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"]
     static func webCaches(in root: URL) -> [URL] {
@@ -30,6 +30,7 @@ enum CachePolicy {
     }
 
     static let updateBlock = "Обновление"
+    static let profileBlock = "Профиль"
 
     static func protection(_ root: URL) -> String? {
         assess(root).blockedReason
@@ -60,8 +61,37 @@ enum CachePolicy {
             names.contains(where: { $0.hasPrefix("profile ") }) ||
             !names.isDisjoint(with: ["cookies", "indexeddb", "local storage", "browser", "sessions", "webkit",
                                     "user data", "default", "local state", "session storage"]) ||
-            isDirectory(root.appending(path: "config/htmlcache")) { return Assessment(blockedReason: "Профиль") }
+            isDirectory(root.appending(path: "config/htmlcache")) { return Assessment(blockedReason: profileBlock) }
         return Assessment()
+    }
+
+    // Spotify keeps its media cache alongside sign-in data. Never infer that
+    // an arbitrary directory called Data is disposable from its name alone.
+    static func spotifyMediaCache(in root: URL) throws -> URL? {
+        guard root.lastPathComponent == "com.spotify.client" else { return nil }
+        let data = root.appending(component: "Data")
+        let manager = FileManager.default
+        guard isDirectory(data), let buckets = try? manager.contentsOfDirectory(atPath: data.path) else { return nil }
+        var found = false
+        for bucket in buckets {
+            try Task.checkCancellation()
+            let folder = data.appending(component: bucket)
+            guard bucket.utf8.count == 2, bucket.utf8.allSatisfy(isHexDigit), isDirectory(folder),
+                  let names = try? manager.contentsOfDirectory(atPath: folder.path) else { return nil }
+            for name in names {
+                var info = stat()
+                guard name.hasPrefix(bucket), name.hasSuffix(".file"), name.utf8.count == 45,
+                      name.utf8.prefix(40).allSatisfy(isHexDigit),
+                      lstat(folder.appending(component: name).path, &info) == 0,
+                      info.st_mode & S_IFMT == S_IFREG else { return nil }
+                found = true
+            }
+        }
+        return found ? data : nil
+    }
+
+    private static func isHexDigit(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (97...102).contains(byte)
     }
 
     // Only descend into ancestors of known cache directories. Even a zero-byte

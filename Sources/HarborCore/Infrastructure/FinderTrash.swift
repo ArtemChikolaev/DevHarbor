@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only called for confirmed app bundles and their selected launch items.
+/// Only called for confirmed app bundles, launch items and managed app data.
 /// Finder handles authorization. The path is data, never AppleScript source.
 package enum FinderTrash {
     static let script = """
@@ -53,10 +53,9 @@ package enum FinderTrash {
         let data = try LocalCommands.output(process, timeout: .seconds(200))
         let response = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
         switch response {
-        case "error -128":
-            throw HarborError("Перемещение в Finder отменено.")
-        case "error -1743":
-            throw HarborError("Нет доступа к Finder. Разрешите DevHarbor управлять Finder в настройках «Конфиденциальность и безопасность» → «Автоматизация» и повторите попытку.")
+        case "error -128": throw MoveRefusal.cancelled
+        case "error -1743": throw MoveRefusal.automation
+        case "error -54", "error -5000": throw MoveRefusal.permission
         case let path where path.hasPrefix("/"):
             return URL(filePath: path)
         default:

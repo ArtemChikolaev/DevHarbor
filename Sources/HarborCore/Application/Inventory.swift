@@ -115,8 +115,9 @@ package struct Inventory: Sendable {
         return CachePolicy.assess(url, uninstallScan: uninstall ? scan : nil, orphanedShipIt: shipIt)
     }
 
-    private func collect(_ rules: [Rule], uninstall: Bool = false, open: OpenFiles? = nil,
+    private func collect(_ rules: [Rule], uninstallID: String? = nil, open: OpenFiles? = nil,
                          absentOwner: String? = nil) throws -> Findings {
+        let uninstall = uninstallID != nil
         let scanner: any Measuring = open.map { DiskScanner(checking: $0) } ?? meter
         var result = Findings()
         var seen = Set<Identity>()
@@ -133,6 +134,22 @@ package struct Inventory: Sendable {
                 if scan.bytes > 0 || uninstall {
                     var risk = rule.risk
                     let cache = cacheAssessment(url, scan: scan, uninstall: uninstall, absentOwner: absentOwner)
+                    if uninstall, cache?.blockedReason == CachePolicy.profileBlock, !scan.containsSpecialEntries {
+                        let exact = url.lastPathComponent == uninstallID
+                        let parts = try profileCaches(in: url, identity: key, scan: scan, scanner: scanner,
+                                                      exact: exact)
+                        result.items += parts
+                        // Name-only matches must never authorize removal of a profile.
+                        if exact {
+                            result.items.append(Candidate(title: "Кэш и профиль", subtitle: "Вся папка, включая сеансы и данные сайтов",
+                                                          icon: rule.icon, bytes: scan.bytes, risk: .data,
+                                                          operation: .trash(url, key), mergedCategories: Self.sharedCategories(rule.path),
+                                                          includesProfile: true, activity: scan.activity, blockedReason: scan.cleanupBlock,
+                                                          openComponentName: scan.firstOpenName, openPIDs: scan.openPIDs,
+                                                          revision: scan.revision))
+                            continue
+                        }
+                    }
                     var include = rule.includeWithApp
                     if CachePolicy.isDerived(url, home: home) { risk = CachePolicy.derivedData(url) }
                     if rule.includeWithApp, let cache {
@@ -162,6 +179,25 @@ package struct Inventory: Sendable {
         }
         result.items.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
         return result
+    }
+
+    private func profileCaches(in root: URL, identity: Identity, scan: Scan, scanner: any Measuring,
+                               exact: Bool) throws -> [Candidate] {
+        guard scan.cleanupBlock == nil else { return [] }
+        let media = try exact ? CachePolicy.spotifyMediaCache(in: root) : nil
+        var folders = CachePolicy.webCaches(in: root)
+        if let media { folders.append(media) }
+        return try folders.compactMap { folder in
+            let key = try trash.identity(folder)
+            let part = try scanner.size(folder)
+            guard part.bytes > 0, part.isDirectory, part.cleanupBlock == nil, !part.containsSpecialEntries else { return nil }
+            let title = folder == media ? "Медиакэш Spotify" : "Веб-кэш · " + folder.lastPathComponent
+            let path = String(folder.path.dropFirst(root.path.count + 1))
+            return Candidate(title: title, subtitle: root.lastPathComponent + "/" + path, icon: "internaldrive.fill",
+                             bytes: part.bytes, risk: exact ? .cache : .possible, operation: .trash(folder, key),
+                             mergedCategories: [JunkKind.caches.rawValue], profileRoot: root, profileIdentity: identity,
+                             activity: part.activity, includeWithApp: true, revision: part.revision)
+        }
     }
 
     package func tools() throws -> Findings {
@@ -230,9 +266,12 @@ package struct Inventory: Sendable {
         if DeveloperTools.known(url, home: home), let reason = DeveloperTools.blocked(url, home: home, open: open) {
             throw HarborError(reason)
         }
-        let scan = try DiskScanner(checking: open).size(url)
+        let scanner = DiskScanner(checking: open)
+        let scan = try scanner.size(url)
         let cache = cacheAssessment(url, scan: scan, uninstall: uninstall, absentOwner: absentOwner)
-        if let reason = scan.cleanupBlock ?? cache?.blockedReason {
+        let profileAllowed = uninstall && item.includesProfile && !scan.containsSpecialEntries &&
+            cache?.blockedReason == CachePolicy.profileBlock
+        if let reason = scan.cleanupBlock ?? (profileAllowed ? nil : cache?.blockedReason) {
             if reason == "Используется", let file = scan.firstOpenName {
                 if uninstall && retryBusy {
                     try Task.checkCancellation()
@@ -242,6 +281,19 @@ package struct Inventory: Sendable {
                 throw HarborError("Файл «\(file)» используется. Закройте программу, которая его открыла.")
             }
             throw HarborError(reason)
+        }
+        if let root = item.profileRoot {
+            guard uninstall, try trash.identity(root) == item.profileIdentity, url.path.hasPrefix(root.path + "/"),
+                  CachePolicy.protection(root) == CachePolicy.profileBlock else {
+                throw HarborError("Папка профиля изменилась. Обновите список.")
+            }
+            // A sibling cache may already be in the Trash. Check the profile
+            // for new open files and links, and the selected subtree for changes.
+            let profile = try scanner.size(root)
+            if let reason = profile.cleanupBlock { throw HarborError(reason) }
+            guard !profile.containsSpecialEntries,
+                  try url.path != root.appending(component: "Data").path || CachePolicy.spotifyMediaCache(in: root)?.path == url.path
+            else { throw HarborError("Содержимое кэша изменилось. Обновите список.") }
         }
         let unchanged: Bool
         if uninstall, let preferences = item.preferenceRevision {
@@ -375,7 +427,7 @@ package struct Inventory: Sendable {
                                       "folder.badge.questionmark", .possible, includeWithApp: cache))
                 }
             }
-            result = try collect(rules, uninstall: true, open: open)
+            result = try collect(rules, uninstallID: app.bundleID, open: open)
         }
         for file in block != nil ? [] : linkedServices(app) {
             guard let key = try? trash.identity(file), let size = try? meter.size(file) else { continue }

@@ -14,6 +14,17 @@ extension CleanupReport.State {
 }
 
 extension CleanupReport {
+    // Validation or a confirmed refusal left every file in place. Keep the
+    // reason beside the selection. Partial or uncertain moves still need review.
+    var inlineFailure: String? {
+        guard finished, !stopped, runtimeUUID == nil, !rows.isEmpty,
+              rows.allSatisfy({ !$0.permanent && ($0.state == .failed || $0.state == .skipped) }),
+              !issues.isEmpty else { return nil }
+        return issues.joined(separator: " ")
+    }
+
+    var requiresReview: Bool { runtimeUUID != nil || (!success && inlineFailure == nil) }
+
     var summary: String {
         if pendingRuntime { return "Ожидаем подтверждения Xcode" }
         if success && runtimeUUID != nil { return "\(rows[0].title) • Среда удалена из Xcode" }

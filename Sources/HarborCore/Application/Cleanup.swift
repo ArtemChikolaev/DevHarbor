@@ -55,6 +55,12 @@ package struct Cleanup: Sendable {
         guard !items.contains(where: { exclusions.excludes($0, app: app) }) else {
             return Outcome(failure: "В списке есть исключённые объекты. Обновите результаты.")
         }
+        for item in items where item.includesProfile || item.profileRoot != nil {
+            guard let app, !item.includesProfile || (items.first?.id == app.id &&
+                    item.id == inventory.home.appending(path: "Library/Caches/\(app.bundleID)").path) else {
+                return Outcome(failure: "Весь профиль можно убрать только вместе с его приложением.")
+            }
+        }
         if let app, let failure = preflight(items, app: app) { return failure }
         var outcome = Outcome()
         var openFiles: OpenFiles?
@@ -104,7 +110,8 @@ package struct Cleanup: Sendable {
                     // A large bundle can take seconds to remeasure after the first check.
                     if let app, isRunning(app) { throw HarborError("Сначала закройте \(app.name).") }
                     try willChange()
-                    if let systemMove, item.id == app?.id || item.risk == .service {
+                    if let systemMove, item.id == app?.id || item.risk == .service ||
+                        managedData(url, owner: item.leftoverID ?? app?.bundleID) {
                         destination = try await systemMove(url, key)
                     } else {
                         destination = try trash.move(url, expected: key)
@@ -130,6 +137,11 @@ package struct Cleanup: Sendable {
                     break
                 }
             } catch {
+                if attempted, case .trash(let source, let expected) = item.operation,
+                   MoveRefusal.classify(error) != nil, (try? trash.identity(source)) == expected {
+                    // A confirmed refusal is safe to roll back. Never repeat the move.
+                    attempted = false
+                }
                 outcome.errors[item.id] = error.localizedDescription
                 if attempted { outcome.uncertain.insert(item.id) }
                 outcome.failures.append("\(item.title) • \(error.localizedDescription)")
@@ -145,6 +157,16 @@ package struct Cleanup: Sendable {
             }
         }
         return outcome
+    }
+
+    // macOS may allow reading and writing these directories while refusing
+    // FileManager.trashItem. Limit Finder authorization to exact owner paths.
+    private func managedData(_ url: URL, owner: String?) -> Bool {
+        guard let owner, url.lastPathComponent == owner else { return false }
+        let parent = url.deletingLastPathComponent().path
+        return ["Library/Containers", "Library/Application Scripts"].contains {
+            parent == inventory.home.appending(path: $0).path
+        }
     }
 
     // A late validation failure can otherwise strand an app in the Trash while

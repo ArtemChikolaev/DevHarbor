@@ -43,8 +43,8 @@ struct PreferencesView: View {
                 }.pickerStyle(.segmented)
                 Divider()
                 Toggle("Показывать время последней проверки", isOn: $showScanDate)
-                Toggle("Открывать отчёт и после успешной очистки", isOn: $showReport)
-                Text("При ошибках и остановке отчёт открывается всегда. История и исключения хранятся на этом Mac.")
+                Toggle("Всегда открывать отчёт после очистки", isOn: $showReport)
+                Text("Если файлы остались на месте, причина появится над списком. При частичном переносе, неопределённом результате или остановке отчёт откроется автоматически.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Исключения") { model.navigate(.exclusions) }

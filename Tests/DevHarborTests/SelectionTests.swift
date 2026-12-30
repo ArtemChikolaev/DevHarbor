@@ -242,3 +242,62 @@ import Testing
     model.stop()
     #expect(!model.busy && model.current == nil)
 }
+
+@MainActor
+@Test func profileAndCacheSelectionNeverCountNestedPathsTwice() throws {
+    let model = isolatedModel()
+    model.page = .applications
+    let app = Application(url: URL(filePath: "/Applications/Example.app"), name: "Example", bundleName: nil,
+                          bundleID: "test.example", version: "1")
+    model.current = app
+    let identity = try Trash().identity(URL.homeDirectory)
+    let root = URL.homeDirectory.appending(path: "Library/Caches/test.example")
+    let media = root.appending(path: "Data")
+    model.findings.items = [
+        Candidate(title: "Example", subtitle: "", icon: "", bytes: 42, risk: .data,
+                  operation: .trash(app.url, identity), includeWithApp: true),
+        Candidate(title: "Profile", subtitle: "", icon: "", bytes: 400, risk: .data,
+                  operation: .trash(root, identity), includesProfile: true),
+        Candidate(title: "Cache", subtitle: "", icon: "", bytes: 300, risk: .cache,
+                  operation: .trash(media, identity), profileRoot: root, includeWithApp: true)
+    ]
+    model.selectBundle(app)
+    model.toggle(media.path)
+    #expect(model.selected == [app.id, media.path])
+    model.toggle(root.path)
+    #expect(model.selected == [app.id, root.path])
+    model.toggle(media.path)
+    #expect(model.chosen.total == 442)
+    model.toggle(app.id)
+    model.toggle(root.path)
+    #expect(model.selected.isEmpty)
+    model.selectVisible(where: \.includeWithApp)
+    #expect(model.selected == [app.id, media.path])
+    model.selectAllComponents()
+    #expect(model.selected == [app.id, root.path])
+    model.changeRule(.path(root.appending(path: "Cookies").path))
+    model.selectAllComponents(availableOnly: true)
+    #expect(model.selected == [app.id, media.path])
+    model.changeRule(.path(media.path))
+    model.selectVisible(where: \.includeWithApp)
+    #expect(model.selected == [app.id])
+}
+
+@Test func unchangedFilesExplainFailureInlineButPartialMovesStillOpenReport() {
+    let items = ["first", "second"].map { name in
+        Candidate(title: name, subtitle: "", icon: "", bytes: 42, risk: .data,
+                  operation: .trash(URL(filePath: "/" + name), Identity(device: 1, inode: 1, created: 1, nanos: 1)))
+    }
+    var report = CleanupReport(items, title: "Test")
+    var outcome = Outcome(failure: "No access")
+    outcome.errors[items[1].id] = "No access"
+    report.finish(outcome)
+    #expect(!report.success && !report.requiresReview && report.inlineFailure == "No access")
+    outcome.uncertain.insert(items[1].id)
+    report.finish(outcome)
+    #expect(report.requiresReview && report.inlineFailure == nil)
+    outcome.uncertain = []
+    outcome.completedIDs.insert(items[0].id)
+    report.finish(outcome)
+    #expect(report.requiresReview && report.inlineFailure == nil)
+}
